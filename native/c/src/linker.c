@@ -4,6 +4,7 @@
 
 #include <limits.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 
 #if defined(__x86_64__) || defined(__i386__)
@@ -148,9 +149,12 @@ linker_status linker_matmul_f32(const float *a, const float *b, float *out,
         matmul_neon(a, b, destination, rows, inner, cols);
     } else
 #endif
+#if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__))
     if (cpu_has_avx2()) {
         matmul_avx2(a, b, destination, rows, inner, cols);
-    } else {
+    } else
+#endif
+    {
         matmul_scalar_tiled(a, b, destination, rows, inner, cols);
     }
     if (temporary) {
