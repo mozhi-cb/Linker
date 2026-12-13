@@ -2,3 +2,7 @@
 build/
 dist/
 *.mzx
+__pycache__/
+*.py[cod]
+.python-version
+native/rust/target/

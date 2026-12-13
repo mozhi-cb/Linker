@@ -1,13 +1,24 @@
-# mz - a minimal source-first Mozhi library.
-# Keep public package functions in this file as the library grows.
+# Linker's minimal Mozhi-facing neural math helpers.
+# Tensor/autograd and trainable layers currently live in python/linker.
 
 pub fn version() {
-    return "0.1.0"
+    return "0.2.0"
 }
 
-pub fn greet(name) {
-    if typeof(name) != "string" {
-        return { ok: false, error: "greet: name must be a string, got " + typeof(name) }
+pub fn relu(value) {
+    if typeof(value) != "int" and typeof(value) != "float" {
+        return { ok: false, error: "relu: value must be numeric, got " + typeof(value) }
     }
-    return { ok: true, message: "Hello, " + name + "!" }
+    if value < 0 {
+        return 0
+    }
+    return value
+}
+
+pub fn squared_error(prediction, target) {
+    if (typeof(prediction) != "int" and typeof(prediction) != "float") or (typeof(target) != "int" and typeof(target) != "float") {
+        return { ok: false, error: "squared_error: prediction and target must be numeric" }
+    }
+    let difference = prediction - target
+    return difference * difference
 }

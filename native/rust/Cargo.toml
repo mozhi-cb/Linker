@@ -1,0 +1,10 @@
+[package]
+name = "linker-core"
+version = "0.2.0"
+edition = "2021"
+description = "Small CPU matrix primitives for the Linker neural library"
+license = "MIT"
+
+[lib]
+name = "linker_core"
+path = "src/lib.rs"
