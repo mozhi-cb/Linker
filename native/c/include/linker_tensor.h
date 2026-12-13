@@ -33,7 +33,14 @@ typedef enum linker_unary_op {
     LINKER_OP_RELU = 0,
     LINKER_OP_SIGMOID = 1,
     LINKER_OP_TANH = 2,
-    LINKER_OP_SOFTMAX = 3
+    LINKER_OP_SOFTMAX = 3,
+    LINKER_OP_GELU = 4,
+    LINKER_OP_SILU = 5,
+    LINKER_OP_EXP = 6,
+    LINKER_OP_LOG = 7,
+    LINKER_OP_SQRT = 8,
+    LINKER_OP_RECIPROCAL = 9,
+    LINKER_OP_LOG_SOFTMAX = 10
 } linker_unary_op;
 
 /* All tensors own row-major float32 storage. Rank zero is a scalar. */
@@ -60,6 +67,13 @@ linker_tensor *linker_tensor_matmul(const linker_tensor *a, const linker_tensor 
                                     char *error, size_t error_cap);
 linker_tensor *linker_tensor_unary(const linker_tensor *input, linker_unary_op op,
                                    char *error, size_t error_cap);
+linker_tensor *linker_tensor_layer_norm(const linker_tensor *input,
+                                        const linker_tensor *scale,
+                                        const linker_tensor *bias, float epsilon,
+                                        char *error, size_t error_cap);
+linker_tensor *linker_tensor_rms_norm(const linker_tensor *input,
+                                      const linker_tensor *scale, float epsilon,
+                                      char *error, size_t error_cap);
 linker_tensor *linker_tensor_mse(const linker_tensor *prediction,
                                  const linker_tensor *target,
                                  char *error, size_t error_cap);

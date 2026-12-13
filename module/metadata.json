@@ -108,6 +108,42 @@
       "arity": 1
     },
     {
+      "name": "tensor_log_softmax",
+      "arity": 1
+    },
+    {
+      "name": "tensor_gelu",
+      "arity": 1
+    },
+    {
+      "name": "tensor_silu",
+      "arity": 1
+    },
+    {
+      "name": "tensor_exp",
+      "arity": 1
+    },
+    {
+      "name": "tensor_log",
+      "arity": 1
+    },
+    {
+      "name": "tensor_sqrt",
+      "arity": 1
+    },
+    {
+      "name": "tensor_reciprocal",
+      "arity": 1
+    },
+    {
+      "name": "tensor_layer_norm",
+      "arity": 4
+    },
+    {
+      "name": "tensor_rms_norm",
+      "arity": 3
+    },
+    {
       "name": "tensor_mse",
       "arity": 2
     },

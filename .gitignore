@@ -6,3 +6,8 @@ __pycache__/
 *.py[cod]
 .python-version
 native/rust/target/
+site/node_modules/
+site/.next/
+site/out/
+site/next-env.d.ts
+site/tsconfig.tsbuildinfo

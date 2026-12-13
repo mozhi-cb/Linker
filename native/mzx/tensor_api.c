@@ -627,6 +627,64 @@ mz_value *linker_mzx_tensor_tanh(const mz_value *args, size_t argc) {
 mz_value *linker_mzx_tensor_softmax(const mz_value *args, size_t argc) {
     return unary_tensor_export(args, argc, LINKER_OP_SOFTMAX, "linker.tensor_softmax expects one tensor");
 }
+mz_value *linker_mzx_tensor_log_softmax(const mz_value *args, size_t argc) {
+    return unary_tensor_export(args, argc, LINKER_OP_LOG_SOFTMAX, "linker.tensor_log_softmax expects one tensor");
+}
+mz_value *linker_mzx_tensor_gelu(const mz_value *args, size_t argc) {
+    return unary_tensor_export(args, argc, LINKER_OP_GELU, "linker.tensor_gelu expects one tensor");
+}
+mz_value *linker_mzx_tensor_silu(const mz_value *args, size_t argc) {
+    return unary_tensor_export(args, argc, LINKER_OP_SILU, "linker.tensor_silu expects one tensor");
+}
+mz_value *linker_mzx_tensor_exp(const mz_value *args, size_t argc) {
+    return unary_tensor_export(args, argc, LINKER_OP_EXP, "linker.tensor_exp expects one tensor");
+}
+mz_value *linker_mzx_tensor_log(const mz_value *args, size_t argc) {
+    return unary_tensor_export(args, argc, LINKER_OP_LOG, "linker.tensor_log expects one tensor");
+}
+mz_value *linker_mzx_tensor_sqrt(const mz_value *args, size_t argc) {
+    return unary_tensor_export(args, argc, LINKER_OP_SQRT, "linker.tensor_sqrt expects one tensor");
+}
+mz_value *linker_mzx_tensor_reciprocal(const mz_value *args, size_t argc) {
+    return unary_tensor_export(args, argc, LINKER_OP_RECIPROCAL, "linker.tensor_reciprocal expects one tensor");
+}
+
+static mz_value *normalization_export(const mz_value *args, size_t argc, int rms) {
+    if (!args || (rms ? argc != 3 : argc != 4))
+        return api_error(rms ? "linker.tensor_rms_norm expects tensor, scale, epsilon" :
+                              "linker.tensor_layer_norm expects tensor, scale, bias, epsilon");
+    linker_tensor *input = lookup_arg(args, 0, NULL, 0);
+    linker_tensor *scale = lookup_arg(args, 1, NULL, 0);
+    linker_tensor *bias = NULL;
+    const mz_value *bias_value = rms ? NULL : arg_at(args, 2);
+    if (!rms && bias_value && bias_value->type != MZ_VALUE_NULL)
+        bias = registry_get_value(bias_value);
+    const mz_value *epsilon_value = arg_at(args, rms ? 2 : 3);
+    float epsilon;
+    if (!input || !scale || (!rms && bias_value && bias_value->type != MZ_VALUE_NULL && !bias) ||
+        !read_number(epsilon_value, &epsilon)) {
+        linker_tensor_release(input);
+        linker_tensor_release(scale);
+        linker_tensor_release(bias);
+        return api_error("normalization expects live tensors and a finite numeric epsilon");
+    }
+    char error[192] = {0};
+    linker_tensor *result = rms ? linker_tensor_rms_norm(input, scale, epsilon,
+        error, sizeof(error)) : linker_tensor_layer_norm(input, scale, bias, epsilon,
+        error, sizeof(error));
+    linker_tensor_release(input);
+    linker_tensor_release(scale);
+    linker_tensor_release(bias);
+    if (!result) return api_error(error);
+    return return_tensor(result);
+}
+
+mz_value *linker_mzx_tensor_layer_norm(const mz_value *args, size_t argc) {
+    return normalization_export(args, argc, 0);
+}
+mz_value *linker_mzx_tensor_rms_norm(const mz_value *args, size_t argc) {
+    return normalization_export(args, argc, 1);
+}
 
 static mz_value *loss_export(const mz_value *args, size_t argc, int cross_entropy) {
     if (!args || argc != 2)

@@ -21,10 +21,19 @@ typedef enum tensor_node_op {
     NODE_SIGMOID,
     NODE_TANH,
     NODE_SOFTMAX,
+    NODE_GELU,
+    NODE_SILU,
+    NODE_EXP,
+    NODE_LOG,
+    NODE_SQRT,
+    NODE_RECIPROCAL,
+    NODE_LOG_SOFTMAX,
     NODE_MSE,
     NODE_CROSS_ENTROPY,
     NODE_RESHAPE,
-    NODE_SLICE
+    NODE_SLICE,
+    NODE_LAYER_NORM,
+    NODE_RMS_NORM
 } tensor_node_op;
 
 struct linker_tensor {
@@ -39,12 +48,14 @@ struct linker_tensor {
     tensor_node_op op;
     struct linker_tensor *left;
     struct linker_tensor *right;
+    struct linker_tensor *third;
     struct linker_tensor *release_next;
     uint64_t visit_mark;
     size_t work_index;
     size_t slice_axis;
     size_t slice_start;
     size_t slice_step;
+    float epsilon;
 };
 
 static _Atomic size_t live_tensors = 0;
@@ -161,12 +172,12 @@ void linker_tensor_release(linker_tensor *tensor) {
     while (pending) {
         linker_tensor *current = pending;
         pending = current->release_next;
-        linker_tensor *parents[2] = {current->left, current->right};
+        linker_tensor *parents[3] = {current->left, current->right, current->third};
         free(current->data);
         free(current->grad);
         atomic_fetch_sub_explicit(&live_tensors, 1, memory_order_relaxed);
         free(current);
-        for (size_t i = 0; i < 2; ++i) {
+        for (size_t i = 0; i < 3; ++i) {
             linker_tensor *parent = parents[i];
             if (parent && atomic_fetch_sub_explicit(&parent->references, 1,
                                                     memory_order_acq_rel) == 1) {
@@ -320,57 +331,224 @@ linker_tensor *linker_tensor_matmul(const linker_tensor *a, const linker_tensor 
     return out;
 }
 
+static tensor_node_op unary_node(linker_unary_op op) {
+    switch (op) {
+        case LINKER_OP_RELU: return NODE_RELU;
+        case LINKER_OP_SIGMOID: return NODE_SIGMOID;
+        case LINKER_OP_TANH: return NODE_TANH;
+        case LINKER_OP_SOFTMAX: return NODE_SOFTMAX;
+        case LINKER_OP_GELU: return NODE_GELU;
+        case LINKER_OP_SILU: return NODE_SILU;
+        case LINKER_OP_EXP: return NODE_EXP;
+        case LINKER_OP_LOG: return NODE_LOG;
+        case LINKER_OP_SQRT: return NODE_SQRT;
+        case LINKER_OP_RECIPROCAL: return NODE_RECIPROCAL;
+        case LINKER_OP_LOG_SOFTMAX: return NODE_LOG_SOFTMAX;
+    }
+    return NODE_LEAF;
+}
+
 linker_tensor *linker_tensor_unary(const linker_tensor *input, linker_unary_op op,
                                    char *error, size_t error_cap) {
-    if (!input || op < LINKER_OP_RELU || op > LINKER_OP_SOFTMAX) {
+    if (!input || op < LINKER_OP_RELU || op > LINKER_OP_LOG_SOFTMAX) {
         set_error(error, error_cap, "unary tensor operation received invalid input");
         return NULL;
     }
-    if (op == LINKER_OP_SOFTMAX && (input->rank == 0 || input->shape[input->rank - 1] == 0)) {
+    if ((op == LINKER_OP_SOFTMAX || op == LINKER_OP_LOG_SOFTMAX) && input->rank == 0) {
         set_error(error, error_cap, "softmax requires a non-scalar tensor");
         return NULL;
     }
+    tensor_node_op node = unary_node(op);
     linker_tensor *out = result_tensor(input->rank, input->shape, input->requires_grad,
-                                        (tensor_node_op)(NODE_RELU + op),
-                                        (linker_tensor *)input, NULL, error, error_cap);
+                                       node, (linker_tensor *)input, NULL,
+                                       error, error_cap);
     if (!out)
         return NULL;
-    if (op == LINKER_OP_SOFTMAX) {
+    if (op == LINKER_OP_SOFTMAX || op == LINKER_OP_LOG_SOFTMAX) {
         size_t classes = input->shape[input->rank - 1];
         size_t groups = input->numel / classes;
         for (size_t g = 0; g < groups; ++g) {
             size_t base = g * classes;
-            float max_value = input->data[base];
+            float maximum = input->data[base];
             for (size_t c = 1; c < classes; ++c)
-                if (input->data[base + c] > max_value) max_value = input->data[base + c];
-            float sum = 0.0f;
-            for (size_t c = 0; c < classes; ++c) {
-                out->data[base + c] = expf(input->data[base + c] - max_value);
-                sum += out->data[base + c];
-            }
-            if (!isfinite(sum) || sum <= 0.0f) {
+                if (input->data[base + c] > maximum) maximum = input->data[base + c];
+            double sum = 0.0;
+            for (size_t c = 0; c < classes; ++c)
+                sum += exp((double)input->data[base + c] - maximum);
+            if (!isfinite(sum) || sum <= 0.0) {
                 linker_tensor_release(out);
                 set_error(error, error_cap, "softmax normalization failed");
                 return NULL;
             }
-            for (size_t c = 0; c < classes; ++c)
-                out->data[base + c] /= sum;
+            double log_partition = log(sum) + maximum;
+            for (size_t c = 0; c < classes; ++c) {
+                if (op == LINKER_OP_SOFTMAX)
+                    out->data[base + c] = (float)(exp((double)input->data[base + c] - maximum) / sum);
+                else
+                    out->data[base + c] = (float)((double)input->data[base + c] - log_partition);
+                if (!isfinite(out->data[base + c])) {
+                    linker_tensor_release(out);
+                    set_error(error, error_cap, "softmax operation produced a non-finite result");
+                    return NULL;
+                }
+            }
         }
         return out;
     }
     for (size_t i = 0; i < input->numel; ++i) {
         float x = input->data[i];
+        float sigmoid;
         switch (op) {
-            case LINKER_OP_RELU: out->data[i] = x > 0.0f ? x : 0.0f; break;
+            case LINKER_OP_RELU:
+                out->data[i] = x > 0.0f ? x : 0.0f;
+                break;
             case LINKER_OP_SIGMOID:
                 out->data[i] = x >= 0.0f ? 1.0f / (1.0f + expf(-x)) :
                                expf(x) / (1.0f + expf(x));
                 break;
-            case LINKER_OP_TANH: out->data[i] = tanhf(x); break;
-            case LINKER_OP_SOFTMAX: break;
+            case LINKER_OP_TANH:
+                out->data[i] = tanhf(x);
+                break;
+            case LINKER_OP_GELU:
+                out->data[i] = 0.5f * x * (1.0f + erff(x * 0.7071067811865475f));
+                break;
+            case LINKER_OP_SILU:
+                sigmoid = x >= 0.0f ? 1.0f / (1.0f + expf(-x)) :
+                          expf(x) / (1.0f + expf(x));
+                out->data[i] = x * sigmoid;
+                break;
+            case LINKER_OP_EXP:
+                out->data[i] = expf(x);
+                break;
+            case LINKER_OP_LOG:
+                if (x <= 0.0f) {
+                    linker_tensor_release(out);
+                    set_error(error, error_cap, "log requires strictly positive inputs");
+                    return NULL;
+                }
+                out->data[i] = logf(x);
+                break;
+            case LINKER_OP_SQRT:
+                if (x < 0.0f || (input->requires_grad && x == 0.0f)) {
+                    linker_tensor_release(out);
+                    set_error(error, error_cap, "sqrt requires positive inputs when gradients are enabled");
+                    return NULL;
+                }
+                out->data[i] = sqrtf(x);
+                break;
+            case LINKER_OP_RECIPROCAL:
+                if (x == 0.0f) {
+                    linker_tensor_release(out);
+                    set_error(error, error_cap, "reciprocal is undefined at zero");
+                    return NULL;
+                }
+                out->data[i] = 1.0f / x;
+                break;
+            case LINKER_OP_SOFTMAX:
+            case LINKER_OP_LOG_SOFTMAX:
+                break;
+        }
+        if (!isfinite(out->data[i])) {
+            linker_tensor_release(out);
+            set_error(error, error_cap, "unary operation produced a non-finite result");
+            return NULL;
         }
     }
     return out;
+}
+
+static int norm_parameter_shape_matches(const linker_tensor *input,
+                                        const linker_tensor *parameter,
+                                        char *error, size_t error_cap) {
+    if (!parameter) return 1;
+    size_t rank = 0, shape[LINKER_TENSOR_MAX_DIMS] = {0};
+    if (!broadcast_shape(input, parameter, &rank, shape, error, error_cap)) return 0;
+    if (rank != input->rank) {
+        set_error(error, error_cap, "normalization parameter must broadcast to the input shape");
+        return 0;
+    }
+    for (size_t i = 0; i < rank; ++i) {
+        if (shape[i] != input->shape[i]) {
+            set_error(error, error_cap, "normalization parameter must broadcast to the input shape");
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static linker_tensor *tensor_norm(const linker_tensor *input,
+                                  const linker_tensor *scale,
+                                  const linker_tensor *bias, float epsilon,
+                                  int rms, char *error, size_t error_cap) {
+    if (!input || input->rank == 0 || !isfinite(epsilon) || epsilon <= 0.0f) {
+        set_error(error, error_cap, "normalization requires a non-scalar input and positive finite epsilon");
+        return NULL;
+    }
+    if (!norm_parameter_shape_matches(input, scale, error, error_cap) ||
+        !norm_parameter_shape_matches(input, bias, error, error_cap))
+        return NULL;
+    size_t width = input->shape[input->rank - 1];
+    size_t groups = input->numel / width;
+    int requires_grad = input->requires_grad || (scale && scale->requires_grad) ||
+                        (bias && bias->requires_grad);
+    linker_tensor *out = result_tensor(input->rank, input->shape, requires_grad,
+        rms ? NODE_RMS_NORM : NODE_LAYER_NORM, (linker_tensor *)input,
+        (linker_tensor *)scale, error, error_cap);
+    if (!out) return NULL;
+    if (requires_grad && bias)
+        out->third = linker_tensor_retain((linker_tensor *)bias);
+    out->epsilon = epsilon;
+    size_t input_strides[LINKER_TENSOR_MAX_DIMS] = {0};
+    make_strides(input->rank, input->shape, input_strides);
+    for (size_t group = 0; group < groups; ++group) {
+        size_t base = group * width;
+        double mean = 0.0, second_moment = 0.0;
+        if (!rms) {
+            for (size_t j = 0; j < width; ++j) mean += input->data[base + j];
+            mean /= (double)width;
+        }
+        for (size_t j = 0; j < width; ++j) {
+            double centered = (double)input->data[base + j] - mean;
+            second_moment += rms ? (double)input->data[base + j] * input->data[base + j] :
+                                   centered * centered;
+        }
+        second_moment /= (double)width;
+        double inverse_std = 1.0 / sqrt(second_moment + epsilon);
+        if (!isfinite(inverse_std)) {
+            linker_tensor_release(out);
+            set_error(error, error_cap, "normalization statistics are not finite");
+            return NULL;
+        }
+        for (size_t j = 0; j < width; ++j) {
+            size_t index = base + j;
+            double normalized = ((double)input->data[index] - mean) * inverse_std;
+            if (rms) normalized = (double)input->data[index] * inverse_std;
+            double gamma = scale ? scale->data[broadcast_offset(index, scale,
+                input->rank, input->shape, input_strides)] : 1.0;
+            double beta_value = bias ? bias->data[broadcast_offset(index, bias,
+                input->rank, input->shape, input_strides)] : 0.0;
+            out->data[index] = (float)(normalized * gamma + beta_value);
+            if (!isfinite(out->data[index])) {
+                linker_tensor_release(out);
+                set_error(error, error_cap, "normalization produced a non-finite result");
+                return NULL;
+            }
+        }
+    }
+    return out;
+}
+
+linker_tensor *linker_tensor_layer_norm(const linker_tensor *input,
+                                        const linker_tensor *scale,
+                                        const linker_tensor *bias, float epsilon,
+                                        char *error, size_t error_cap) {
+    return tensor_norm(input, scale, bias, epsilon, 0, error, error_cap);
+}
+
+linker_tensor *linker_tensor_rms_norm(const linker_tensor *input,
+                                      const linker_tensor *scale, float epsilon,
+                                      char *error, size_t error_cap) {
+    return tensor_norm(input, scale, NULL, epsilon, 1, error, error_cap);
 }
 
 linker_tensor *linker_tensor_mse(const linker_tensor *prediction,
@@ -651,6 +829,8 @@ linker_tensor_status linker_tensor_backward(linker_tensor *output,
         t->visit_mark = generation;
         if (graph.topo_len >= LINKER_GRAPH_NODE_LIMIT) goto oom;
         if (!push_frame(&graph, t, 1)) goto oom;
+        if (t->third && t->third->requires_grad && t->third->visit_mark != generation &&
+            !push_frame(&graph, t->third, 0)) goto oom;
         if (t->right && t->right->requires_grad && t->right->visit_mark != generation &&
             !push_frame(&graph, t->right, 0)) goto oom;
         if (t->left && t->left->requires_grad && t->left->visit_mark != generation &&
@@ -687,7 +867,7 @@ linker_tensor_status linker_tensor_backward(linker_tensor *output,
         linker_tensor *t = works[i].tensor;
         float *delta = works[i].delta;
         if (!delta) continue;
-        linker_tensor *a = t->left, *b = t->right;
+        linker_tensor *a = t->left, *b = t->right, *c = t->third;
         if (!a) continue;
         if (t->op >= NODE_ADD && t->op <= NODE_DIV) {
             for (size_t k = 0; k < t->numel; ++k) {
@@ -711,12 +891,29 @@ linker_tensor_status linker_tensor_backward(linker_tensor *output,
                         add_delta(works, graph.topo_len, a, r * inner + k, g * b->data[k * cols + c]);
                         add_delta(works, graph.topo_len, b, k * cols + c, a->data[r * inner + k] * g);
                     }
-        } else if (t->op == NODE_RELU || t->op == NODE_SIGMOID || t->op == NODE_TANH) {
+        } else if (t->op == NODE_RELU || t->op == NODE_SIGMOID ||
+                   t->op == NODE_TANH || t->op == NODE_GELU ||
+                   t->op == NODE_SILU || t->op == NODE_EXP ||
+                   t->op == NODE_LOG || t->op == NODE_SQRT ||
+                   t->op == NODE_RECIPROCAL) {
+            const float inv_sqrt_two = 0.7071067811865475f;
+            const float inv_sqrt_two_pi = 0.3989422804014327f;
             for (size_t k = 0; k < t->numel; ++k) {
-                float derivative = 0.0f;
-                if (t->op == NODE_RELU) derivative = a->data[k] > 0.0f ? 1.0f : 0.0f;
+                float x = a->data[k], derivative;
+                if (t->op == NODE_RELU) derivative = x > 0.0f ? 1.0f : 0.0f;
                 else if (t->op == NODE_SIGMOID) derivative = t->data[k] * (1.0f - t->data[k]);
-                else derivative = 1.0f - t->data[k] * t->data[k];
+                else if (t->op == NODE_TANH) derivative = 1.0f - t->data[k] * t->data[k];
+                else if (t->op == NODE_GELU)
+                    derivative = 0.5f * (1.0f + erff(x * inv_sqrt_two)) +
+                                 x * inv_sqrt_two_pi * expf(-0.5f * x * x);
+                else if (t->op == NODE_SILU) {
+                    float sigmoid = x >= 0.0f ? 1.0f / (1.0f + expf(-x)) :
+                                    expf(x) / (1.0f + expf(x));
+                    derivative = sigmoid + x * sigmoid * (1.0f - sigmoid);
+                } else if (t->op == NODE_EXP) derivative = t->data[k];
+                else if (t->op == NODE_LOG) derivative = 1.0f / x;
+                else if (t->op == NODE_SQRT) derivative = 0.5f / t->data[k];
+                else derivative = -t->data[k] * t->data[k];
                 add_delta(works, graph.topo_len, a, k, delta[k] * derivative);
             }
         } else if (t->op == NODE_RESHAPE) {
@@ -737,15 +934,69 @@ linker_tensor_status linker_tensor_backward(linker_tensor *output,
                 }
                 add_delta(works, graph.topo_len, a, index, delta[flat]);
             }
-        } else if (t->op == NODE_SOFTMAX) {
+        } else if (t->op == NODE_LAYER_NORM || t->op == NODE_RMS_NORM) {
+            size_t width = t->shape[t->rank - 1], groups = t->numel / width;
+            int rms = t->op == NODE_RMS_NORM;
+            for (size_t group = 0; group < groups; ++group) {
+                size_t base = group * width;
+                double mean = 0.0, second_moment = 0.0;
+                if (!rms) {
+                    for (size_t j = 0; j < width; ++j) mean += a->data[base + j];
+                    mean /= (double)width;
+                }
+                for (size_t j = 0; j < width; ++j) {
+                    double centered = (double)a->data[base + j] - mean;
+                    second_moment += rms ? (double)a->data[base + j] * a->data[base + j] :
+                                           centered * centered;
+                }
+                second_moment /= (double)width;
+                double inverse_std = 1.0 / sqrt(second_moment + t->epsilon);
+                double sum_dy = 0.0, sum_dy_xhat = 0.0;
+                for (size_t j = 0; j < width; ++j) {
+                    size_t k = base + j;
+                    double xhat = rms ? (double)a->data[k] * inverse_std :
+                                        ((double)a->data[k] - mean) * inverse_std;
+                    double gamma = b ? b->data[binary_input_offset(t, b, k)] : 1.0;
+                    double dy = (double)delta[k] * gamma;
+                    sum_dy += dy;
+                    sum_dy_xhat += dy * xhat;
+                }
+                for (size_t j = 0; j < width; ++j) {
+                    size_t k = base + j;
+                    double xhat = rms ? (double)a->data[k] * inverse_std :
+                                        ((double)a->data[k] - mean) * inverse_std;
+                    double gamma = b ? b->data[binary_input_offset(t, b, k)] : 1.0;
+                    double dy = (double)delta[k] * gamma;
+                    double dx = rms ? inverse_std * (dy - xhat * sum_dy_xhat / width) :
+                        inverse_std * (dy - sum_dy / width - xhat * sum_dy_xhat / width);
+                    add_delta(works, graph.topo_len, a, k, (float)dx);
+                    if (b)
+                        add_delta(works, graph.topo_len, b,
+                                  binary_input_offset(t, b, k),
+                                  (float)((double)delta[k] * xhat));
+                    if (c)
+                        add_delta(works, graph.topo_len, c,
+                                  binary_input_offset(t, c, k), delta[k]);
+                }
+            }
+        } else if (t->op == NODE_SOFTMAX || t->op == NODE_LOG_SOFTMAX) {
             size_t classes = t->shape[t->rank - 1], groups = t->numel / classes;
             for (size_t g = 0; g < groups; ++g) {
                 size_t base = g * classes;
-                float dot = 0.0f;
-                for (size_t c = 0; c < classes; ++c) dot += delta[base + c] * t->data[base + c];
-                for (size_t c = 0; c < classes; ++c)
-                    add_delta(works, graph.topo_len, a, base + c,
-                              t->data[base + c] * (delta[base + c] - dot));
+                float sum_delta = 0.0f, dot = 0.0f;
+                for (size_t c = 0; c < classes; ++c) {
+                    sum_delta += delta[base + c];
+                    if (t->op == NODE_SOFTMAX)
+                        dot += delta[base + c] * t->data[base + c];
+                }
+                for (size_t c = 0; c < classes; ++c) {
+                    float probability = t->op == NODE_SOFTMAX ? t->data[base + c] :
+                                        expf(t->data[base + c]);
+                    float grad = t->op == NODE_SOFTMAX ?
+                        probability * (delta[base + c] - dot) :
+                        delta[base + c] - probability * sum_delta;
+                    add_delta(works, graph.topo_len, a, base + c, grad);
+                }
             }
         } else if (t->op == NODE_MSE) {
             size_t n = a->numel;

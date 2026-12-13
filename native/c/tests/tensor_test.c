@@ -17,6 +17,66 @@ static linker_tensor *tensor(const float *data, size_t rank, const size_t *shape
     return t;
 }
 
+static float activation_objective(float x, linker_unary_op op) {
+    const size_t shape[] = {1};
+    const float input_data[] = {x}, target_data[] = {0.0f};
+    char error[128] = {0};
+    linker_tensor *input = linker_tensor_new(input_data, 1, shape, 0, 0, error, sizeof(error));
+    linker_tensor *target = linker_tensor_new(target_data, 1, shape, 0, 0, error, sizeof(error));
+    linker_tensor *activated = linker_tensor_unary(input, op, error, sizeof(error));
+    linker_tensor *loss = activated ? linker_tensor_mse(activated, target, error, sizeof(error)) : NULL;
+    float result = loss ? linker_tensor_data(loss)[0] : NAN;
+    linker_tensor_release(loss);
+    linker_tensor_release(activated);
+    linker_tensor_release(target);
+    linker_tensor_release(input);
+    return result;
+}
+
+static float log_softmax_objective(float x0, float x1) {
+    const size_t shape[] = {2};
+    const float input_data[] = {x0, x1}, target_data[] = {0.0f, 1.0f};
+    char error[128] = {0};
+    linker_tensor *input = linker_tensor_new(input_data, 1, shape, 0, 0, error, sizeof(error));
+    linker_tensor *target = linker_tensor_new(target_data, 1, shape, 0, 0, error, sizeof(error));
+    linker_tensor *log_prob = linker_tensor_unary(input, LINKER_OP_LOG_SOFTMAX,
+        error, sizeof(error));
+    linker_tensor *loss = log_prob ? linker_tensor_mse(log_prob, target,
+        error, sizeof(error)) : NULL;
+    float result = loss ? linker_tensor_data(loss)[0] : NAN;
+    linker_tensor_release(loss);
+    linker_tensor_release(log_prob);
+    linker_tensor_release(target);
+    linker_tensor_release(input);
+    return result;
+}
+
+static float normalization_objective(float x0, float x1, float scale0,
+                                     float scale1, float bias0, float bias1,
+                                     int rms) {
+    const size_t shape[] = {2};
+    const float xdata[] = {x0, x1}, scale_data[] = {scale0, scale1};
+    const float bias_data[] = {bias0, bias1}, target_data[] = {0.0f, 1.0f};
+    char error[128] = {0};
+    linker_tensor *x = linker_tensor_new(xdata, 1, shape, 0, 0, error, sizeof(error));
+    linker_tensor *scale = linker_tensor_new(scale_data, 1, shape, 0, 0, error, sizeof(error));
+    linker_tensor *bias = linker_tensor_new(bias_data, 1, shape, 0, 0, error, sizeof(error));
+    linker_tensor *target = linker_tensor_new(target_data, 1, shape, 0, 0, error, sizeof(error));
+    linker_tensor *normalized = rms ? linker_tensor_rms_norm(x, scale, 1e-5f,
+        error, sizeof(error)) : linker_tensor_layer_norm(x, scale, bias, 1e-5f,
+        error, sizeof(error));
+    linker_tensor *loss = normalized ? linker_tensor_mse(normalized, target,
+        error, sizeof(error)) : NULL;
+    float result = loss ? linker_tensor_data(loss)[0] : NAN;
+    linker_tensor_release(loss);
+    linker_tensor_release(normalized);
+    linker_tensor_release(target);
+    linker_tensor_release(bias);
+    linker_tensor_release(scale);
+    linker_tensor_release(x);
+    return result;
+}
+
 static float objective_for_weight(float w0, float w1) {
     const size_t wshape[] = {2, 1}, ishape[] = {1, 2}, lshape[] = {1, 1};
     const float wdata[] = {w0, w1}, idata[] = {2.0f, 3.0f}, target_data[] = {0.0f};
@@ -165,6 +225,128 @@ int main(void) {
     linker_tensor_release(ce);
     linker_tensor_release(labels);
     linker_tensor_release(logits);
+
+    const linker_unary_op derivative_ops[] = {LINKER_OP_GELU, LINKER_OP_SILU,
+        LINKER_OP_EXP, LINKER_OP_LOG, LINKER_OP_SQRT, LINKER_OP_RECIPROCAL};
+    const float derivative_inputs[] = {0.3f, -0.4f, 0.2f, 1.4f, 1.4f, 1.4f};
+    const float derivative_step = 1e-3f;
+    for (size_t i = 0; i < sizeof(derivative_ops) / sizeof(derivative_ops[0]); ++i) {
+        const size_t one_shape[] = {1};
+        const float input_value[] = {derivative_inputs[i]};
+        linker_tensor *input = tensor(input_value, 1, one_shape, 1, 0);
+        linker_tensor *activated = linker_tensor_unary(input, derivative_ops[i], error, sizeof(error));
+        linker_tensor *target_zero = tensor((const float[]){0.0f}, 1, one_shape, 0, 0);
+        linker_tensor *loss = activated ? linker_tensor_mse(activated, target_zero,
+            error, sizeof(error)) : NULL;
+        CHECK(loss && linker_tensor_backward(loss, error, sizeof(error)) == LINKER_TENSOR_OK,
+              "extended unary backward pass succeeds");
+        float numerical = (activation_objective(derivative_inputs[i] + derivative_step,
+            derivative_ops[i]) - activation_objective(derivative_inputs[i] - derivative_step,
+            derivative_ops[i])) / (2.0f * derivative_step);
+        CHECK(NEAR(linker_tensor_grad(input)[0], numerical, 3e-3f),
+              "extended unary gradient matches finite differences");
+        linker_tensor_release(loss);
+        linker_tensor_release(target_zero);
+        linker_tensor_release(activated);
+        linker_tensor_release(input);
+    }
+
+    const size_t log_prob_shape[] = {2};
+    const float log_prob_input_data[] = {0.5f, -0.2f};
+    const float log_prob_target_data[] = {0.0f, 1.0f};
+    linker_tensor *log_prob_input = tensor(log_prob_input_data, 1, log_prob_shape, 1, 0);
+    linker_tensor *log_prob_target = tensor(log_prob_target_data, 1, log_prob_shape, 0, 0);
+    linker_tensor *log_prob = linker_tensor_unary(log_prob_input, LINKER_OP_LOG_SOFTMAX,
+        error, sizeof(error));
+    CHECK(log_prob && NEAR(expf(linker_tensor_data(log_prob)[0]) +
+          expf(linker_tensor_data(log_prob)[1]), 1.0f, 1e-6f),
+          "log-softmax values normalize in probability space");
+    linker_tensor *log_prob_loss = linker_tensor_mse(log_prob, log_prob_target,
+        error, sizeof(error));
+    CHECK(log_prob_loss && linker_tensor_backward(log_prob_loss, error, sizeof(error)) ==
+          LINKER_TENSOR_OK, "log-softmax gradients propagate through scalar loss");
+    float log_step = 1e-3f;
+    float log_num0 = (log_softmax_objective(0.5f + log_step, -0.2f) -
+                      log_softmax_objective(0.5f - log_step, -0.2f)) / (2.0f * log_step);
+    float log_num1 = (log_softmax_objective(0.5f, -0.2f + log_step) -
+                      log_softmax_objective(0.5f, -0.2f - log_step)) / (2.0f * log_step);
+    CHECK(NEAR(linker_tensor_grad(log_prob_input)[0], log_num0, 3e-3f) &&
+          NEAR(linker_tensor_grad(log_prob_input)[1], log_num1, 3e-3f),
+          "log-softmax gradients match finite differences");
+    linker_tensor_release(log_prob_loss);
+    linker_tensor_release(log_prob);
+    linker_tensor_release(log_prob_target);
+    linker_tensor_release(log_prob_input);
+
+    const size_t norm_shape[] = {2};
+    const float norm_input_data[] = {1.0f, 3.0f};
+    const float norm_scale_data[] = {1.0f, 1.0f};
+    const float norm_bias_data[] = {0.0f, 0.0f};
+    const float norm_target_data[] = {0.0f, 1.0f};
+    linker_tensor *norm_input = tensor(norm_input_data, 1, norm_shape, 1, 0);
+    linker_tensor *norm_scale = tensor(norm_scale_data, 1, norm_shape, 1, 1);
+    linker_tensor *norm_bias = tensor(norm_bias_data, 1, norm_shape, 1, 1);
+    linker_tensor *norm_target = tensor(norm_target_data, 1, norm_shape, 0, 0);
+    linker_tensor *layer_norm = linker_tensor_layer_norm(norm_input, norm_scale,
+        norm_bias, 1e-5f, error, sizeof(error));
+    CHECK(layer_norm && NEAR(linker_tensor_data(layer_norm)[0], -0.999995f, 2e-5f) &&
+          NEAR(linker_tensor_data(layer_norm)[1], 0.999995f, 2e-5f),
+          "layer norm normalizes the final feature axis");
+    linker_tensor *layer_loss = linker_tensor_mse(layer_norm, norm_target, error, sizeof(error));
+    CHECK(layer_loss && linker_tensor_backward(layer_loss, error, sizeof(error)) == LINKER_TENSOR_OK,
+          "layer norm gradients propagate through the scalar loss");
+    const float norm_epsilon = 1e-3f;
+    float ln_num0 = (normalization_objective(1.0f + norm_epsilon, 3.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0) -
+                     normalization_objective(1.0f - norm_epsilon, 3.0f, 1.0f, 1.0f, 0.0f, 0.0f, 0)) /
+                    (2.0f * norm_epsilon);
+    float ln_num1 = (normalization_objective(1.0f, 3.0f + norm_epsilon, 1.0f, 1.0f, 0.0f, 0.0f, 0) -
+                     normalization_objective(1.0f, 3.0f - norm_epsilon, 1.0f, 1.0f, 0.0f, 0.0f, 0)) /
+                    (2.0f * norm_epsilon);
+    CHECK(NEAR(linker_tensor_grad(norm_input)[0], ln_num0, 3e-3f) &&
+          NEAR(linker_tensor_grad(norm_input)[1], ln_num1, 3e-3f),
+          "layer norm input gradients match finite differences");
+    float ln_scale_num0 = (normalization_objective(1.0f, 3.0f, 1.0f + norm_epsilon,
+        1.0f, 0.0f, 0.0f, 0) - normalization_objective(1.0f, 3.0f,
+        1.0f - norm_epsilon, 1.0f, 0.0f, 0.0f, 0)) / (2.0f * norm_epsilon);
+    float ln_bias_num1 = (normalization_objective(1.0f, 3.0f, 1.0f, 1.0f,
+        0.0f, norm_epsilon, 0) - normalization_objective(1.0f, 3.0f, 1.0f,
+        1.0f, 0.0f, -norm_epsilon, 0)) / (2.0f * norm_epsilon);
+    CHECK(NEAR(linker_tensor_grad(norm_scale)[0], ln_scale_num0, 3e-3f) &&
+          NEAR(linker_tensor_grad(norm_bias)[1], ln_bias_num1, 3e-3f),
+          "layer norm scale and bias gradients match finite differences");
+    linker_tensor *rms_norm = linker_tensor_rms_norm(norm_input, norm_scale, 1e-5f,
+        error, sizeof(error));
+    CHECK(rms_norm && isfinite(linker_tensor_data(rms_norm)[0]) &&
+          isfinite(linker_tensor_data(rms_norm)[1]), "RMS norm returns finite scaled values");
+    CHECK(linker_tensor_zero_grad(norm_input, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          linker_tensor_zero_grad(norm_scale, error, sizeof(error)) == LINKER_TENSOR_OK,
+          "zero normalization gradients before RMS backward");
+    linker_tensor *rms_loss = linker_tensor_mse(rms_norm, norm_target, error, sizeof(error));
+    CHECK(rms_loss && linker_tensor_backward(rms_loss, error, sizeof(error)) == LINKER_TENSOR_OK,
+          "RMS norm gradients propagate through the scalar loss");
+    float rms_num0 = (normalization_objective(1.0f + norm_epsilon, 3.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1) -
+                      normalization_objective(1.0f - norm_epsilon, 3.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1)) /
+                     (2.0f * norm_epsilon);
+    float rms_num1 = (normalization_objective(1.0f, 3.0f + norm_epsilon, 1.0f, 1.0f, 0.0f, 0.0f, 1) -
+                      normalization_objective(1.0f, 3.0f - norm_epsilon, 1.0f, 1.0f, 0.0f, 0.0f, 1)) /
+                     (2.0f * norm_epsilon);
+    CHECK(NEAR(linker_tensor_grad(norm_input)[0], rms_num0, 3e-3f) &&
+          NEAR(linker_tensor_grad(norm_input)[1], rms_num1, 3e-3f),
+          "RMS norm input gradients match finite differences");
+    float rms_scale_num1 = (normalization_objective(1.0f, 3.0f, 1.0f,
+        1.0f + norm_epsilon, 0.0f, 0.0f, 1) - normalization_objective(1.0f,
+        3.0f, 1.0f, 1.0f - norm_epsilon, 0.0f, 0.0f, 1)) /
+        (2.0f * norm_epsilon);
+    CHECK(NEAR(linker_tensor_grad(norm_scale)[1], rms_scale_num1, 3e-3f),
+          "RMS norm scale gradient matches finite differences");
+    linker_tensor_release(rms_loss);
+    linker_tensor_release(rms_norm);
+    linker_tensor_release(layer_loss);
+    linker_tensor_release(layer_norm);
+    linker_tensor_release(norm_target);
+    linker_tensor_release(norm_bias);
+    linker_tensor_release(norm_scale);
+    linker_tensor_release(norm_input);
 
     const size_t row_shape[] = {2, 1}, feature_shape[] = {1, 2};
     const float row_data[] = {1.0f, 2.0f}, feature_data[] = {3.0f, 4.0f};
