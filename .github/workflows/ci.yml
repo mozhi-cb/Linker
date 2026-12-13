@@ -20,7 +20,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Run native tensor, CPU-kernel, and MZX ABI suites
-        run: make native-test
+        run: |
+          set +e
+          make native-test >"$RUNNER_TEMP/native-test.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/native-test.log"
+          if [ "$status" -ne 0 ]; then
+            details="$(tail -n 20 "$RUNNER_TEMP/native-test.log" | paste -sd ' ' - | cut -c1-1500)"
+            echo "::error title=Native test failure::$details"
+            exit "$status"
+          fi
 
   test:
     runs-on: ubuntu-latest
