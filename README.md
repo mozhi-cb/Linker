@@ -76,10 +76,18 @@ reference for matrix multiplication.
 ## Mozhi package
 
 The Mozhi package exposes scalar `relu(value)` and `squared_error(prediction,
-target)` helpers in `src/main.mz`, with examples and tests. The `.mz` helpers
-are not yet connected to the Python or native tensor engines; the trainable
-2-D model API currently runs in Python. A future integration step can add a
-stable C ABI adapter and expose tensor/model operations to Mozhi.
+target)` helpers in `src/main.mz`, with examples and tests. Its manifest names
+`src/main.mz` as the package entry point. These `.mz` helpers are not yet
+connected to the Python or native tensor engines; the trainable 2-D model API
+currently runs in Python. A future integration step can add a stable C ABI
+adapter and expose tensor/model operations to Mozhi.
+
+Mozhi's package imports and richer value features are documented for the
+interpreter. The experimental native compiler's documented baseline is much
+smaller (scalar Number/Bool/literal String, with limited numeric functions),
+so do not assume this package's map-based error returns, dynamic strings, or
+package imports work in that native engine. Check the installed CLI's version
+and engine support before running the `.mz` examples.
 
 ## Design notes from `mz-http`
 
