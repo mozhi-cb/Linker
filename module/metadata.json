@@ -1,11 +1,135 @@
 {
   "name": "linker",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "module": "linker",
   "exports": [
-    { "name": "matmul", "arity": 2 },
-    { "name": "relu", "arity": 1 },
-    { "name": "squared_error", "arity": 2 },
-    { "name": "version", "arity": 0 }
+    {
+      "name": "matmul",
+      "arity": 2
+    },
+    {
+      "name": "relu",
+      "arity": 1
+    },
+    {
+      "name": "squared_error",
+      "arity": 2
+    },
+    {
+      "name": "version",
+      "arity": 0
+    },
+    {
+      "name": "cpu_backend",
+      "arity": 0
+    },
+    {
+      "name": "tensor_create",
+      "arity": 1
+    },
+    {
+      "name": "tensor_parameter",
+      "arity": 1
+    },
+    {
+      "name": "tensor_zeros",
+      "arity": 1
+    },
+    {
+      "name": "tensor_data",
+      "arity": 1
+    },
+    {
+      "name": "tensor_shape",
+      "arity": 1
+    },
+    {
+      "name": "tensor_grad",
+      "arity": 1
+    },
+    {
+      "name": "tensor_free",
+      "arity": 1
+    },
+    {
+      "name": "tensor_free_all",
+      "arity": 0
+    },
+    {
+      "name": "tensor_live_count",
+      "arity": 0
+    },
+    {
+      "name": "tensor_add",
+      "arity": 2
+    },
+    {
+      "name": "tensor_sub",
+      "arity": 2
+    },
+    {
+      "name": "tensor_mul",
+      "arity": 2
+    },
+    {
+      "name": "tensor_div",
+      "arity": 2
+    },
+    {
+      "name": "tensor_matmul",
+      "arity": 2
+    },
+    {
+      "name": "tensor_reshape",
+      "arity": 2
+    },
+    {
+      "name": "tensor_slice",
+      "arity": 5
+    },
+    {
+      "name": "tensor_get",
+      "arity": 2
+    },
+    {
+      "name": "tensor_relu",
+      "arity": 1
+    },
+    {
+      "name": "tensor_sigmoid",
+      "arity": 1
+    },
+    {
+      "name": "tensor_tanh",
+      "arity": 1
+    },
+    {
+      "name": "tensor_softmax",
+      "arity": 1
+    },
+    {
+      "name": "tensor_mse",
+      "arity": 2
+    },
+    {
+      "name": "tensor_cross_entropy",
+      "arity": 2
+    },
+    {
+      "name": "tensor_linear",
+      "arity": -1
+    },
+    {
+      "name": "tensor_backward",
+      "arity": 1
+    },
+    {
+      "name": "tensor_zero_grad",
+      "arity": 1
+    },
+    {
+      "name": "optimizer_sgd_step",
+      "arity": 2
+    }
   ]
 }

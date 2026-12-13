@@ -147,13 +147,18 @@ func TestMetadataValidation(t *testing.T) {
 		{"no exports", Metadata{Name: "n", Version: "1.0.0", Module: "m"}},
 		{"duplicate export", Metadata{Name: "n", Version: "1.0.0", Module: "m",
 			Exports: []Export{{"f", 0}, {"f", 1}}}},
-		{"negative arity", Metadata{Name: "n", Version: "1.0.0", Module: "m",
-			Exports: []Export{{"f", -1}}}},
+		{"arity below wildcard", Metadata{Name: "n", Version: "1.0.0", Module: "m",
+			Exports: []Export{{"f", -2}}}},
 	}
 	for _, tc := range cases {
 		if _, err := buildContainer(lib, tc.meta, 1, "linux-x86_64"); err == nil {
 			t.Errorf("%s: accepted invalid metadata", tc.name)
 		}
+	}
+	wildcard := Metadata{Name: "n", Version: "1.0.0", Module: "m",
+		Exports: []Export{{"f", -1}}}
+	if _, err := buildContainer(lib, wildcard, 1, "linux-x86_64"); err != nil {
+		t.Fatalf("ABI wildcard arity -1 was rejected: %v", err)
 	}
 }
 

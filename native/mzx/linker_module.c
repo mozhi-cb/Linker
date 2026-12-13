@@ -1,12 +1,14 @@
 #include "linker.h"
+#include "linker_tensor.h"
 #include "mzx_abi.h"
+#include "tensor_api.h"
 
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
-#define LINKER_VERSION "0.3.0"
+#define LINKER_VERSION "0.4.0"
 #define MAX_MATRIX_ELEMENTS (16u * 1024u * 1024u)
 
 static const mz_value *argument(const mz_value *args, size_t index) {
@@ -207,11 +209,46 @@ static mz_value *export_matmul(const mz_value *args, size_t argc) {
     return output ? output : failure("linker.matmul: out of memory");
 }
 
+static mz_value *export_cpu_backend(const mz_value *args, size_t argc) {
+    (void)args;
+    if (argc != 0)
+        return failure("linker.cpu_backend: expected no arguments");
+    return mz_value_string_new(linker_cpu_backend());
+}
+
 static const mz_export exports[] = {
     {"matmul", 2, export_matmul},
     {"relu", 1, export_relu},
     {"squared_error", 2, export_squared_error},
     {"version", 0, export_version},
+    {"cpu_backend", 0, export_cpu_backend},
+    {"tensor_create", 1, linker_mzx_tensor_create},
+    {"tensor_parameter", 1, linker_mzx_tensor_parameter},
+    {"tensor_zeros", 1, linker_mzx_tensor_zeros},
+    {"tensor_data", 1, linker_mzx_tensor_data},
+    {"tensor_shape", 1, linker_mzx_tensor_shape},
+    {"tensor_grad", 1, linker_mzx_tensor_grad},
+    {"tensor_free", 1, linker_mzx_tensor_free},
+    {"tensor_free_all", 0, linker_mzx_tensor_free_all},
+    {"tensor_live_count", 0, linker_mzx_tensor_live_count},
+    {"tensor_add", 2, linker_mzx_tensor_binary_add},
+    {"tensor_sub", 2, linker_mzx_tensor_binary_sub},
+    {"tensor_mul", 2, linker_mzx_tensor_binary_mul},
+    {"tensor_div", 2, linker_mzx_tensor_binary_div},
+    {"tensor_matmul", 2, linker_mzx_tensor_matmul},
+    {"tensor_reshape", 2, linker_mzx_tensor_reshape},
+    {"tensor_slice", 5, linker_mzx_tensor_slice},
+    {"tensor_get", 2, linker_mzx_tensor_get},
+    {"tensor_relu", 1, linker_mzx_tensor_relu},
+    {"tensor_sigmoid", 1, linker_mzx_tensor_sigmoid},
+    {"tensor_tanh", 1, linker_mzx_tensor_tanh},
+    {"tensor_softmax", 1, linker_mzx_tensor_softmax},
+    {"tensor_mse", 2, linker_mzx_tensor_mse},
+    {"tensor_cross_entropy", 2, linker_mzx_tensor_cross_entropy},
+    {"tensor_linear", -1, linker_mzx_tensor_linear},
+    {"tensor_backward", 1, linker_mzx_tensor_backward},
+    {"tensor_zero_grad", 1, linker_mzx_tensor_zero_grad},
+    {"optimizer_sgd_step", 2, linker_mzx_tensor_sgd_step},
 };
 
 const mz_module_desc *mz_module_init(void) {
@@ -220,4 +257,8 @@ const mz_module_desc *mz_module_init(void) {
         sizeof(exports) / sizeof(exports[0]), exports
     };
     return &descriptor;
+}
+
+void mz_module_shutdown(void) {
+    linker_mzx_tensor_registry_shutdown();
 }

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "linker-nn"
-version = "0.3.0"
+version = "0.4.0"
 description = "A tiny CPU neural-network and autograd library prototype"
 requires-python = ">=3.9"
 license = { text = "MIT" }

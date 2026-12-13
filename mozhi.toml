@@ -1,6 +1,6 @@
 [package]
 name = "linker"
-version = "0.3.0"
+version = "0.4.0"
 description = "CPU neural-network primitives for Mozhi, shipped as an MZX binary module"
 authors = ["mozhi-cb"]
 license = "Apache-2.0 AND MIT"
@@ -19,8 +19,8 @@ linux-aarch64 = "linker-linux-aarch64.mzx"
 
 [build]
 language = "c"
-sources = ["native/c/src/linker.c", "native/mzx/linker_module.c", "sdk/mzx_value_helpers.c"]
-include = ["native/c/include", "sdk/include"]
+sources = ["native/c/src/linker.c", "native/c/src/tensor.c", "native/mzx/linker_module.c", "native/mzx/tensor_api.c", "sdk/mzx_value_helpers.c"]
+include = ["native/c/include", "native/mzx", "sdk/include"]
 
 [mzx]
 module = "linker"
@@ -31,3 +31,31 @@ matmul = 2
 relu = 1
 squared_error = 2
 version = 0
+cpu_backend = 0
+tensor_create = 1
+tensor_parameter = 1
+tensor_zeros = 1
+tensor_data = 1
+tensor_shape = 1
+tensor_grad = 1
+tensor_free = 1
+tensor_free_all = 0
+tensor_live_count = 0
+tensor_add = 2
+tensor_sub = 2
+tensor_mul = 2
+tensor_div = 2
+tensor_matmul = 2
+tensor_reshape = 2
+tensor_slice = 5
+tensor_get = 2
+tensor_relu = 1
+tensor_sigmoid = 1
+tensor_tanh = 1
+tensor_softmax = 1
+tensor_mse = 2
+tensor_cross_entropy = 2
+tensor_linear = -1
+tensor_backward = 1
+tensor_zero_grad = 1
+optimizer_sgd_step = 2

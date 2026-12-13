@@ -1,0 +1,23 @@
+import linker
+
+assert_eq(linker.version(), "Linker 0.4.0 (MZX ABI 1, CPU)", "native module retains ABI v1 identity")
+let native_a = linker.tensor_create([[1.0, 2.0], [3.0, 4.0]], true)
+let native_b = linker.tensor_create([[10.0, 20.0], [30.0, 40.0]], false)
+let native_sum = linker.tensor_add(native_a, native_b)
+let native_values = linker.tensor_data(native_sum)
+assert_eq(native_values[0][0], 11.0, "native tensor add executes in MZX")
+assert_eq(native_values[1][1], 44.0, "native tensor results copy to Mozhi arrays")
+assert_eq(linker.tensor_get(native_a, [1, 0]), 3.0, "native tensor indexed read")
+let native_column = linker.tensor_slice(native_a, 1, 0, 2, 2)
+assert_eq(linker.tensor_data(native_column)[1][0], 3.0, "native tensor strided slice")
+
+let parameter = linker.tensor_parameter([[2.0]])
+let input = linker.tensor_create([[1.0]], false)
+let target = linker.tensor_create([[0.0]], false)
+let prediction = linker.tensor_matmul(input, parameter)
+let loss = linker.tensor_mse(prediction, target)
+assert_eq(linker.tensor_backward(loss), true, "native scalar loss backpropagates")
+assert_eq(linker.tensor_grad(parameter)[0][0], 4.0, "native MZX exposes parameter gradients")
+assert_eq(linker.optimizer_sgd_step(parameter, 0.25), true, "native SGD updates parameters")
+assert_eq(linker.tensor_data(parameter)[0][0], 1.0, "native SGD update is visible in the tensor")
+assert_eq(linker.tensor_free_all(), 9, "native tensor handles can be released")
