@@ -140,16 +140,18 @@ int main(int argc, char **argv) {
     CHECK(strcmp(desc->name, "linker") == 0, "module identity is linker");
     CHECK(desc && strcmp(desc->version, "0.4.0") == 0, "module version is 0.4.0");
     CHECK(desc && desc->abi == MZX_ABI_VERSION, "module reports MZX ABI 1");
-    CHECK(desc && desc->export_count == 32, "module exports legacy and native tensor functions");
+    CHECK(desc && desc->export_count == 41, "module exports legacy and native tensor functions");
     const char *names[] = {"matmul", "relu", "squared_error", "version", "cpu_backend",
         "tensor_create", "tensor_parameter", "tensor_zeros", "tensor_data", "tensor_shape",
         "tensor_grad", "tensor_free", "tensor_free_all", "tensor_live_count", "tensor_add",
         "tensor_sub", "tensor_mul", "tensor_div", "tensor_matmul", "tensor_reshape",
         "tensor_slice", "tensor_get", "tensor_relu", "tensor_sigmoid", "tensor_tanh",
-        "tensor_softmax", "tensor_mse", "tensor_cross_entropy", "tensor_linear",
-        "tensor_backward", "tensor_zero_grad", "optimizer_sgd_step"};
+        "tensor_softmax", "tensor_log_softmax", "tensor_gelu", "tensor_silu", "tensor_exp",
+        "tensor_log", "tensor_sqrt", "tensor_reciprocal", "tensor_layer_norm", "tensor_rms_norm",
+        "tensor_mse", "tensor_cross_entropy", "tensor_linear", "tensor_backward",
+        "tensor_zero_grad", "optimizer_sgd_step"};
     const int arities[] = {2, 1, 2, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 2, 2,
-        2, 2, 2, 2, 5, 2, 1, 1, 1, 1, 2, 2, -1, 1, 1, 2};
+        2, 2, 2, 2, 5, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 3, 2, 2, -1, 1, 1, 2};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         const mz_export *exported = find_export(desc, names[i]);
         CHECK(exported && exported->arity == arities[i] && exported->fn,
@@ -221,6 +223,33 @@ int main(int argc, char **argv) {
           fabs(value->as.a.items[1]->as.a.items[1]->as.f - 44.0) < 1e-6,
           "MZX tensor data is a copied nested numeric array");
     module_free(value);
+    mz_value *activation_tensor = left_tensor ? invoke1(desc, "tensor_gelu",
+        clone_handle(left_tensor)) : NULL;
+    CHECK(activation_tensor && activation_tensor->type == MZ_VALUE_MAP,
+          "MZX extended unary activation returns a native handle");
+    if (activation_tensor) {
+        value = invoke1(desc, "tensor_free", clone_handle(activation_tensor));
+        module_free(value);
+        module_free(activation_tensor);
+    }
+    mz_value *norm_scale = invoke1(desc, "tensor_create",
+        matrix2x2(1.0f, 1.0f, 1.0f, 1.0f));
+    mz_value *norm_args[] = {left_tensor ? clone_handle(left_tensor) : NULL,
+        norm_scale ? clone_handle(norm_scale) : NULL, mz_value_null_new(),
+        mz_value_float_new(1e-5)};
+    mz_value *normalized_tensor = left_tensor && norm_scale ?
+        invoke(desc, "tensor_layer_norm", norm_args, 4) : NULL;
+    CHECK(normalized_tensor && normalized_tensor->type == MZ_VALUE_MAP,
+          "MZX layer normalization accepts input, scale, null bias, and epsilon");
+    if (normalized_tensor) {
+        value = invoke1(desc, "tensor_free", clone_handle(normalized_tensor));
+        module_free(value);
+        module_free(normalized_tensor);
+    }
+    if (norm_scale) {
+        value = invoke1(desc, "tensor_free", norm_scale);
+        module_free(value);
+    }
     mz_value *indices = mz_value_array_new(2);
     if (indices) {
         mz_value_array_push(indices, mz_value_int_new(1));
