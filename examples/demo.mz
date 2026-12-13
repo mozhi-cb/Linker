@@ -1,0 +1,10 @@
+import mz
+
+echo(mz.version())
+
+let result = mz.greet("Mozhi")
+if result.ok == true {
+    echo(result.message)
+} else {
+    echo(result.error)
+}

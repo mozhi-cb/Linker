@@ -1,0 +1,13 @@
+# mz - a minimal source-first Mozhi library.
+# Keep public package functions in this file as the library grows.
+
+pub fn version() {
+    return "0.1.0"
+}
+
+pub fn greet(name) {
+    if typeof(name) != "string" {
+        return { ok: false, error: "greet: name must be a string, got " + typeof(name) }
+    }
+    return { ok: true, message: "Hello, " + name + "!" }
+}
