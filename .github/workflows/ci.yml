@@ -19,10 +19,14 @@ jobs:
         os: [ubuntu-latest, ubuntu-24.04-arm]
     steps:
       - uses: actions/checkout@v4
-      - name: Run native tensor, CPU-kernel, and MZX ABI suites
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/mzxpkg/go.mod
+          cache-dependency-path: tools/mzxpkg/go.mod
+      - name: Build and verify native tests and MZX package
         run: |
           set +e
-          make native-test >"$RUNNER_TEMP/native-test.log" 2>&1
+          make native-test package-test >"$RUNNER_TEMP/native-test.log" 2>&1
           status=$?
           cat "$RUNNER_TEMP/native-test.log"
           if [ "$status" -ne 0 ]; then
@@ -30,6 +34,12 @@ jobs:
             echo "::error title=Native test failure::$details"
             exit "$status"
           fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linker-native-package-${{ matrix.os }}
+          path: build/*.mzx
+          if-no-files-found: error
+          retention-days: 7
 
   test:
     runs-on: ubuntu-latest
