@@ -43,12 +43,30 @@ jobs:
           ln -s mozhi "$install_dir/mz"
           echo "$install_dir" >> "$GITHUB_PATH"
           "$install_dir/mz" --version
-      - name: Install the published package and run its Mozhi API tests
+      - name: Install the published package
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mz i github:mozhi-cb/Linker@v0.3.0
-          mz tests/mz.test.mz
+          set +e
+          mz i github:mozhi-cb/Linker@v0.3.0 >"$RUNNER_TEMP/mz-install.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/mz-install.log"
+          if [ "$status" -ne 0 ]; then
+            message="$(tr '\n' ' ' < "$RUNNER_TEMP/mz-install.log" | cut -c1-500)"
+            echo "::error::Mozhi package installation failed: $message"
+            exit "$status"
+          fi
+      - name: Run MZ API tests against installed binary package
+        run: |
+          set +e
+          mz tests/mz.test.mz >"$RUNNER_TEMP/mz-api-test.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/mz-api-test.log"
+          if [ "$status" -ne 0 ]; then
+            message="$(tr '\n' ' ' < "$RUNNER_TEMP/mz-api-test.log" | cut -c1-500)"
+            echo "::error::Mozhi MZ API test failed: $message"
+            exit "$status"
+          fi
       - name: Check Go package writer
         working-directory: tools/mzxpkg
         run: |
