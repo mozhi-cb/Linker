@@ -18,8 +18,7 @@ inference execution. See [the native backend guide](docs/native-backend.md) for
 the API and its current limits.
 
 Use a Mozhi CLI release with MZX library imports and per-platform package
-support (3.15.1 or newer). After a tagged release is published, install the
-binary-only package locally:
+support (3.15.1 or newer). Install the published v0.4.0 binary-only package:
 
 ```sh
 mz i github:mozhi-cb/Linker@v0.4.0

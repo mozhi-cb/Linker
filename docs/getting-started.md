@@ -1,16 +1,16 @@
 # Getting started
 
-Linker is a native Mozhi tensor package in active development. The current package version adds a float32 tensor/autograd API to the existing MZX ABI v1 module. It is a CPU engine and does not yet implement a Transformer or LLM.
+Linker is a native Mozhi tensor package. The current release is v0.4.0 and adds a float32 tensor/autograd API to the existing MZX ABI v1 module. It is a CPU engine and does not yet implement a Transformer or LLM.
 
 ## Install the binary package
 
-After a release is published, install the platform-specific MZX package with a Mozhi CLI that supports MZX imports:
+Install the published platform-specific MZX package with a Mozhi CLI that supports MZX imports:
 
 ```sh
 mz i github:mozhi-cb/Linker@v0.4.0
 ```
 
-The package/import name remains `linker`. The `v0.4.0` package is the development target for this branch and is not installable until a release is published.
+The package/import name remains `linker`. v0.4.0 is published with Linux x86-64 and ARM64 binaries; see the [release assets](https://github.com/mozhi-cb/Linker/releases/tag/v0.4.0). The documented install command fetches the binary-only MZX package for the CLI's platform.
 
 ## Run native tensor operations in Mozhi
 
