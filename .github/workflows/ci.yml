@@ -26,6 +26,29 @@ jobs:
         run: make test
       - name: Verify the binary package end-to-end
         run: make package-test
+      - name: Install Mozhi CLI for package-import smoke test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          download="$RUNNER_TEMP/mozhi-download"
+          install_dir="$RUNNER_TEMP/mozhi/bin"
+          mkdir -p "$download" "$install_dir"
+          gh release download v3.16.0 --repo crossberry-in/mozhi-doc \
+            --pattern checksums-sha256.txt \
+            --pattern mozhi-interpreter-linux-x86_64 \
+            --dir "$download"
+          (cd "$download" && grep -E '  mozhi-interpreter-linux-x86_64$' checksums-sha256.txt | sha256sum --check)
+          install -m 0755 "$download/mozhi-interpreter-linux-x86_64" "$install_dir/mozhi"
+          ln -s mozhi "$install_dir/mz"
+          echo "$install_dir" >> "$GITHUB_PATH"
+          "$install_dir/mz" --version
+      - name: Install the published package and run its Mozhi API tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mz i github:mozhi-cb/Linker@v0.3.0
+          mz tests/mz.test.mz
       - name: Check Go package writer
         working-directory: tools/mzxpkg
         run: |
