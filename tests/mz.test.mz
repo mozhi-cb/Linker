@@ -1,6 +1,6 @@
 import linker
 
-assert_eq(linker.version(), "Linker 0.3.0 (MZX ABI 1, CPU)", "MZX reports module version and backend")
+assert_eq(linker.version(), "Linker 0.4.0 (MZX ABI 1, CPU)", "MZX reports module version and backend")
 assert_eq(linker.relu(-2), 0, "ReLU clamps negative values")
 assert_eq(linker.relu(3.5), 3.5, "ReLU preserves positive values")
 assert_eq(linker.squared_error(3, 2), 1.0, "squared_error computes squared difference")

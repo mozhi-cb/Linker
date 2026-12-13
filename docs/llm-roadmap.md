@@ -1,35 +1,73 @@
-# LLM development roadmap
+# Native AI engine roadmap
 
-This roadmap separates implemented native functionality from work that is still required before Linker can train and run a GPT-style model. It is intentionally conservative: a passing tensor/ABI suite is not evidence of a trained language model.
+This document records the released native baseline and the work still required to turn Linker into a general tensor, neural-network, and LLM engine. Passing tensor, package, or ABI tests does not demonstrate successful GPT training or language generation; no such end-to-end run is claimed.
 
-## Current baseline (v0.4.0 development branch)
+## Current baseline: v0.4.0 (released)
 
-Implemented in the native C core and exposed through MZX ABI v1:
+Implemented in the native C core and available through MZX ABI v1:
 
-- Owned, contiguous row-major float32 tensors, rank 0–8, with an explicit maximum element count.
-- Elementwise add/subtract/multiply/divide with trailing-axis broadcasting.
-- Rank-2 matrix multiplication and a linear operator.
-- ReLU, sigmoid, tanh, stable last-axis softmax, mean-squared error, and mean cross-entropy.
-- Eager reverse-mode autograd for those operations, broadcast reductions, reshape, and slice; accumulated gradients; zeroing; scalar-loss backward; SGD.
-- Scalar matmul reference plus runtime-dispatched AVX2 or AArch64 NEON matmul. Elementwise and backward kernels are currently scalar.
-- MZX ABI v1 tensor handles, data/shape/gradient access, explicit free, and module-shutdown cleanup.
+- Owned, contiguous row-major **float32** tensors; rank 0–8 and bounded element count; explicit reference-counted lifetime and MZX handle cleanup.
+- Elementwise add/subtract/multiply/divide with trailing-axis broadcasting; rank-2 matmul and linear; reshape, positive-step slicing, and indexed reads.
+- ReLU, sigmoid, tanh, exact erf-based GELU, SiLU, exp, natural log, sqrt, reciprocal, last-axis stable softmax and log-softmax.
+- Last-axis layer norm and RMS norm with broadcastable scale, optional layer-norm bias, and positive finite epsilon.
+- Equal-shape MSE and mean cross-entropy over rows of logits.
+- Eager reverse-mode autodiff for implemented operators, broadcast gradient accumulation, scalar-loss backward, explicit gradient clearing, and SGD updates for marked parameters. Finite-difference tests cover extended unary and normalization gradients.
+- Scalar CPU fallback plus runtime-selected AVX2 matmul on supported x86 and NEON matmul on AArch64. Other tensor and backward operations use scalar C.
+- Binary-only platform-specific MZX packages, ABI/container verification, per-platform checksums and manifests, hosted x86-64 and ARM64 build/test jobs, and an actual published v0.4.0 release.
+- Next.js documentation published at [mozhi-cb.github.io/Linker](https://mozhi-cb.github.io/Linker/).
 
-Existing C/C++/Rust/Python surfaces and legacy MZX exports remain in the repository. They are not interchangeable: MZX native model execution does not use Python, while the Python API is an optional reference implementation.
+The MZX implementation is native C and does not require Python at runtime. The separate Python package remains an optional reference surface. Existing legacy MZX exports (`version`, scalar `relu`, `squared_error`, and `matmul`) are retained.
 
-## Not implemented yet
+## Phase status and remaining work
 
-The current native API is **not** a Transformer or LLM engine. It does not yet provide batched matrix multiplication, arbitrary-axis reductions, variance/norm operators, float64, a general module/parameter container, Embedding, Dropout, LayerNorm/RMSNorm, GELU/SiLU/SwiGLU, momentum/Adam/AdamW, clipping/schedulers, a tokenizer, a Transformer/GPT, causal attention, KV cache, checkpoint/model serialization, or autoregressive generation. FP16/BF16/INT8/INT4 and GGUF are also unsupported. Do not infer support from roadmap examples or planned names.
+### 1. Upgrade and compatibility — released baseline; upgrade acceptance is being strengthened
 
-No GPT training run has been completed, and no claim of language-model loss reduction or learned text generation is made.
+ABI v1 compatibility, binary-only packaging, checksum verification, x86-64/AArch64 hosted builds, and legacy exports are present. CI now installs v0.3.0, upgrades the same test environment to v0.4.0, and then runs both the legacy and native MZ suites. Treat this acceptance check as verified only after the hosted run against the published v0.4.0 succeeds. A dedicated rollback/partial-failure test remains open.
 
-## Staged implementation plan
+### 2. Tensor engine — partial
 
-1. **Numerical core:** complete reductions, stable scalar math, transpose, batched matmul, and FP32 finite-difference coverage. Keep a portable scalar reference for every optimized path.
-2. **Neural-network primitives:** implement and verify Linear, Embedding, normalization, activations/losses, and training-time Dropout. Add reusable parameter/module ownership only after tensor lifetime and mutation rules are explicit.
-3. **Optimizers:** add momentum SGD, Adam, AdamW, clipping, warmup/cosine schedules, deterministic tests, and state serialization. Verify update equations against small hand-computed examples.
-4. **Transformer:** implement causal masking, scaled dot-product attention, multi-head attention, positional/RoPE support, feed-forward blocks, and normalization; test no-future-token leakage and finite-difference gradients before model composition.
-5. **Training and inference:** add token batches, next-token loss, deterministic mini-batch training, checkpoint round-trip, greedy/sampling decode, and cache-vs-full-context equivalence.
-6. **Performance and formats:** optimize ARM64/x86 only after scalar correctness, benchmark each operation independently, then consider FP16/BF16/quantization and a documented native checkpoint format. GGUF remains separate interoperability work.
-7. **Release acceptance:** train a small randomly initialized model on a tiny controlled corpus, record loss per step and the exact configuration, save/load it, and generate tokens using only the native MZX runtime. Publish only after this end-to-end acceptance and both architecture builds pass.
+Float32 ownership, creation, broadcast arithmetic, rank-2 matmul, reshape, slicing, reads, activations, losses, and last-axis normalization are implemented. Float64, Int32, Int64, transpose, reductions (sum/mean/max/min), broader vector operations, and batched/arbitrary-rank matmul are not implemented.
 
-Each stage should land with executable tests and explicit limits. APIs should be added when their forward/backward behavior is implemented, not as placeholders.
+### 3. Autograd engine — partial
+
+Dynamic eager graphs, reverse-mode gradients, accumulation, zeroing, memory-managed graph edges, scalar-loss backward, and numerical checks for selected operations exist. There is no general-purpose gradient-checking framework yet; gradients for future operators must be validated before they are advertised.
+
+### 4. CPU acceleration — partial
+
+Runtime-safe AVX2 and AArch64 NEON dispatch is implemented for matmul, with a scalar fallback. The elementwise and autograd kernels are scalar. Cache-blocked tensor kernels, multithreading, and parallel elementwise operations are not implemented. Never call an ISA-specific kernel without a positive runtime/target capability check.
+
+### 5. Neural network — partial
+
+The native surface has a linear operation, activations, normalization, MSE/cross-entropy, and SGD. Reusable module/Sequential ownership, Embedding, Dropout, residual modules, Adam/AdamW, training/inference orchestration, and optimizer state are not implemented.
+
+### 6. Transformer engine — not implemented
+
+No attention, causal masking, RoPE, grouped-query attention, transformer block, feed-forward module, KV cache, prefill, or decode implementation is available.
+
+### 7. LLM support — not implemented
+
+No tokenizer/vocabulary integration, model configuration or weight loader, quantized-weight support, GGUF loader, context manager, or token generation exists. GGUF and all untested model formats remain unsupported.
+
+### 8. Mozhi API — native ABI surface available; higher-level composition is open
+
+Mozhi can import the `linker` module and call the functions listed in the [native backend guide](native-backend.md). Do not assume the proposed `sequential`/layer-constructor syntax exists: only actual MZX exports are supported. Add higher-level APIs only after their native forward/backward behavior and MZ execution tests exist.
+
+### 9. Testing and benchmarking — partial
+
+C correctness tests, MZX ABI/load tests, finite-difference checks, local ASan/UBSan runs, scalar-reference matmul comparisons, and hosted x86-64/ARM64 package tests exist. ThreadSanitizer coverage, a dedicated ARM cross-compilation matrix (in addition to native ARM hosted CI), per-operation performance comparisons, and documented repeatable multi-platform benchmark runs remain open. Do not invent benchmark results.
+
+### 10. Release and documentation — v0.4.0 complete; later acceptance remains
+
+The v0.4.0 release includes Linux x86-64 and ARM64 packages, sidecar SHA-256 checksums, and release manifests. The documentation site is deployed. The release workflow verifies the packages on both architectures. Expand Mozhi install/upgrade and real MZ execution tests for each future release. Do not call any LLM feature complete until a real model loads and an end-to-end run passes on the claimed platform.
+
+## Next implementation order
+
+1. Complete v0.3.0 → v0.4.0 package upgrade and installed-package MZ execution checks in CI; keep legacy API tests against the upgraded v0.4.0 package.
+2. Add shape-safe reductions and transpose, with scalar references and finite-difference coverage where differentiable.
+3. Add dtype support only with explicit storage, arithmetic, promotion, ABI, and test design; do not imply wider dtypes from float32 code.
+4. Add reusable neural layers and optimizer state after tensor ownership/mutation rules are defined.
+5. Implement attention and transformer primitives incrementally; test causal masking, gradients, and cache-vs-full-context equivalence.
+6. Investigate model formats independently; claim a format only after representative test models load successfully.
+7. Benchmark on x86-64 and ARM64 only after correctness, recording hardware, compiler, flags, dimensions, and methodology.
+
+For every increment: inspect current implementation, make the smallest safe change, add regression tests, run the relevant architecture/package checks, and update this status before moving to the next phase.

@@ -74,7 +74,7 @@ jobs:
           ln -s mozhi "$install_dir/mz"
           echo "$install_dir" >> "$GITHUB_PATH"
           "$install_dir/mz" --version
-      - name: Install the published package
+      - name: Install v0.3.0 before package upgrade test
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -84,18 +84,42 @@ jobs:
           cat "$RUNNER_TEMP/mz-install.log"
           if [ "$status" -ne 0 ]; then
             message="$(tr '\n' ' ' < "$RUNNER_TEMP/mz-install.log" | cut -c1-500)"
-            echo "::error::Mozhi package installation failed: $message"
+            echo "::error::Mozhi v0.3.0 installation failed: $message"
             exit "$status"
           fi
-      - name: Run MZ API tests against installed binary package
+      - name: Upgrade installed package to v0.4.0
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set +e
-          mz tests/mz.test.mz >"$RUNNER_TEMP/mz-api-test.log" 2>&1
+          mz i github:mozhi-cb/Linker@v0.4.0 >"$RUNNER_TEMP/mz-upgrade.log" 2>&1
           status=$?
-          cat "$RUNNER_TEMP/mz-api-test.log"
+          cat "$RUNNER_TEMP/mz-upgrade.log"
           if [ "$status" -ne 0 ]; then
-            message="$(tr '\n' ' ' < "$RUNNER_TEMP/mz-api-test.log" | cut -c1-500)"
-            echo "::error::Mozhi MZ API test failed: $message"
+            message="$(tr '\n' ' ' < "$RUNNER_TEMP/mz-upgrade.log" | cut -c1-500)"
+            echo "::error::Mozhi package upgrade to v0.4.0 failed: $message"
+            exit "$status"
+          fi
+      - name: Run legacy API tests on upgraded package
+        run: |
+          set +e
+          mz tests/mz.test.mz >"$RUNNER_TEMP/mz-legacy-test.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/mz-legacy-test.log"
+          if [ "$status" -ne 0 ]; then
+            message="$(tr '\n' ' ' < "$RUNNER_TEMP/mz-legacy-test.log" | cut -c1-500)"
+            echo "::error::Legacy Mozhi API test failed: $message"
+            exit "$status"
+          fi
+      - name: Run native MZ API tests on upgraded package
+        run: |
+          set +e
+          mz tests/mz.native.test.mz >"$RUNNER_TEMP/mz-native-test.log" 2>&1
+          status=$?
+          cat "$RUNNER_TEMP/mz-native-test.log"
+          if [ "$status" -ne 0 ]; then
+            message="$(tr '\n' ' ' < "$RUNNER_TEMP/mz-native-test.log" | cut -c1-500)"
+            echo "::error::Native Mozhi API test failed: $message"
             exit "$status"
           fi
       - name: Check Go package writer
