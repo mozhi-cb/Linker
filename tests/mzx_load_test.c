@@ -127,7 +127,7 @@ int main(int argc, char **argv) {
 
     mz_value *value = invoke0(desc, "version");
     CHECK(value && value->type == MZ_VALUE_STRING &&
-          strstr(value->as.s.ptr, "Linker 0.3.0") != NULL,
+          strcmp(value->as.s.ptr, "Linker 0.3.0 (MZX ABI 1, CPU)") == 0,
           "version returns the module version");
     module_free(value);
 
