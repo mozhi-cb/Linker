@@ -1,10 +1,7 @@
 import mz
 
-assert_eq(mz.version(), "0.1.0", "version reports the package version")
-
-let greeting = mz.greet("Mozhi")
-assert_eq(greeting.ok, true, "greet accepts a string")
-assert_eq(greeting.message, "Hello, Mozhi!", "greet returns a greeting")
-
-let invalid = mz.greet(42)
-assert_eq(invalid.ok, false, "greet rejects non-string input")
+assert_eq(mz.version(), "0.2.0", "version reports the package version")
+assert_eq(mz.relu(-2), 0, "ReLU clamps negative values to zero")
+assert_eq(mz.relu(3.5), 3.5, "ReLU preserves positive values")
+assert_eq(mz.squared_error(3, 2), 1, "squared_error computes squared difference")
+assert_eq(mz.relu("not a number").ok, false, "ReLU rejects non-numeric input")

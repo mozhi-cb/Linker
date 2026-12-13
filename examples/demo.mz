@@ -1,10 +1,5 @@
 import mz
 
-echo(mz.version())
-
-let result = mz.greet("Mozhi")
-if result.ok == true {
-    echo(result.message)
-} else {
-    echo(result.error)
-}
+echo("Linker " + mz.version())
+echo(mz.relu(-2))                 # 0
+echo(mz.squared_error(3, 2))    # 1

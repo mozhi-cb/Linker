@@ -1,59 +1,96 @@
-# mz
+# Linker
 
-A minimal, source-first Mozhi library package. It provides a small public API
-and a starter layout for adding more modules, examples, and tests.
+**Linker** is an early, CPU-first neural-network library prototype for the Mozhi
+(`.mz`) ecosystem. The first increment gives the project a working Python
+training path and small native matrix-multiplication implementations in C,
+C++, and Rust. It is an educational foundation—not a PyTorch/TensorFlow
+replacement: it currently has no GPU backend, data loaders, serialization, or
+production-scale tensor kernels.
 
-## Package layout
+## Current layout
 
 ```text
 .
-├── mozhi.toml          # package metadata used by the Mozhi package manager
-├── src/
-│   └── main.mz         # public library functions
-├── examples/
-│   └── demo.mz         # runnable usage example
-└── tests/
-    └── mz.test.mz      # API tests
+├── mozhi.toml                 # Mozhi package metadata
+├── src/main.mz                # current Mozhi package entry/starter API
+├── python/
+│   ├── linker/                # eager Tensor/autograd, layers, SGD
+│   ├── tests/
+│   └── examples/train_linear.py
+├── native/
+│   ├── c/                     # float32 row-major C ABI kernel + tests
+│   ├── cpp/                   # C++ Matrix wrapper over the C kernel
+│   └── rust/                  # dependency-free Rust Matrix primitive
+├── examples/                  # Mozhi package example
+├── tests/                     # Mozhi package tests
+└── Makefile                   # Python, C, C++, and optional Rust checks
 ```
 
-The package import name is `mz`, matching the package name in `mozhi.toml`.
-The source API currently exports `version()` and `greet(name)`.
+The Python engine is the first end-to-end model API. C exposes a small stable
+kernel function, C++ wraps that ABI, and Rust contains a safe CPU matrix type.
+These are currently separate language surfaces; Python/Mozhi do not yet load
+the native libraries automatically.
 
-## Example
+## Python quick start
 
-```mozhi
-import mz
+No third-party Python dependency is required. From the repository root:
 
-let result = mz.greet("Mozhi")
-if result.ok == true {
-    echo(result.message) # Hello, Mozhi!
-}
+```sh
+PYTHONPATH=python python3 python/examples/train_linear.py
 ```
 
-`greet` returns `{ok: true, message: ...}` for a string and
-`{ok: false, error: ...}` for invalid input.
+A minimal training loop:
 
-## Reference structure analysis
+```python
+from linker import Linear, SGD, Sequential, Tensor, mse
 
-This starter is based on the layout of
-[`mozhi-cb/mz-http`](https://github.com/mozhi-cb/mz-http), but intentionally
-keeps only the source-package essentials:
+model = Sequential(Linear(1, 1, seed=7))
+optimizer = SGD(model.parameters(), lr=0.05)
+x = Tensor([[-2.0], [-1.0], [0.0], [1.0], [2.0]])
+y = Tensor([[-3.0], [-1.0], [1.0], [3.0], [5.0]])  # y = 2x + 1
 
-- `mozhi.toml` describes package identity and type.
-- `src/` holds the Mozhi implementation.
-- `examples/` demonstrates the public API.
-- `tests/` keeps behavior checks separate from examples.
+for _ in range(160):
+    optimizer.zero_grad()
+    loss = mse(model(x), y)
+    loss.backward()
+    optimizer.step()
+```
 
-The reference `mz-http` repository is a larger native extension project. In
-addition to those directories, it has `include/` and `sdk/` for its C/ABI
-interfaces, `module/metadata.json` for native export metadata, `tools/` for
-MZX container packaging, and CI/release configuration. Those pieces support
-its compiled binary module and are not needed for this small pure-Mozhi
-starter. They can be introduced later if `mz` gains a native or binary
-release target.
+The initial Python API includes 2-D `Tensor` values, matrix multiplication,
+addition with scalar/row-bias broadcasting, ReLU, MSE, `Linear`, `Sequential`,
+and SGD. Gradients are computed eagerly with a small reverse-mode autograd
+graph.
 
-## Development
+## Native checks
 
-Use the Mozhi CLI to run `examples/demo.mz` and the test file
-`tests/mz.test.mz` in your environment. This repository starts source-only;
-there is no native build step or generated binary artifact.
+```sh
+make test
+```
+
+This runs Python unit tests and compiles/runs the C and C++ tests with the
+system compiler. Rust tests run when `cargo` is installed; otherwise the
+Makefile reports that they were skipped. The C++ wrapper calls the C ABI
+kernel. The Rust implementation is an independent, dependency-free CPU
+reference for matrix multiplication.
+
+## Mozhi package
+
+The Mozhi package exposes scalar `relu(value)` and `squared_error(prediction,
+target)` helpers in `src/main.mz`, with examples and tests. The `.mz` helpers
+are not yet connected to the Python or native tensor engines; the trainable
+2-D model API currently runs in Python. A future integration step can add a
+stable C ABI adapter and expose tensor/model operations to Mozhi.
+
+## Design notes from `mz-http`
+
+The layout borrows the useful separation in
+[`mozhi-cb/mz-http`](https://github.com/mozhi-cb/mz-http): package manifest,
+source, examples, and tests are kept distinct. `mz-http` additionally has C
+headers/SDK files, module export metadata, tools for MZX containers, and
+release CI because it ships a compiled native module. Linker now has a native
+area too, but deliberately does not copy its binary-release machinery until
+there is a real cross-platform package artifact to publish.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
