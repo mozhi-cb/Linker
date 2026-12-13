@@ -70,8 +70,18 @@ static mz_value *matrix2x2(float a, float b, float c, float d) {
     if (!mz_value_array_push(row0, mz_value_float_new(a)) ||
         !mz_value_array_push(row0, mz_value_float_new(b)) ||
         !mz_value_array_push(row1, mz_value_float_new(c)) ||
-        !mz_value_array_push(row1, mz_value_float_new(d)) ||
-        !mz_value_array_push(matrix, row0) || !mz_value_array_push(matrix, row1)) {
+        !mz_value_array_push(row1, mz_value_float_new(d))) {
+        mz_value_free(matrix);
+        mz_value_free(row0);
+        mz_value_free(row1);
+        return NULL;
+    }
+    if (!mz_value_array_push(matrix, row0)) {
+        mz_value_free(matrix);
+        mz_value_free(row1);
+        return NULL;
+    }
+    if (!mz_value_array_push(matrix, row1)) {
         mz_value_free(matrix);
         return NULL;
     }
@@ -100,7 +110,10 @@ int main(int argc, char **argv) {
         return 2;
 
     const mz_module_desc *desc = init();
-    CHECK(desc && strcmp(desc->name, "linker") == 0, "module identity is linker");
+    CHECK(desc != NULL, "module returns a descriptor");
+    if (!desc)
+        return 2;
+    CHECK(strcmp(desc->name, "linker") == 0, "module identity is linker");
     CHECK(desc && strcmp(desc->version, "0.3.0") == 0, "module version is 0.3.0");
     CHECK(desc && desc->abi == MZX_ABI_VERSION, "module reports MZX ABI 1");
     CHECK(desc && desc->export_count == 4, "module exports four functions");

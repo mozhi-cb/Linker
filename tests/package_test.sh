@@ -26,7 +26,10 @@ if struct.unpack_from("<H", raw, 4)[0] != 1:
     raise SystemExit("unexpected MZXL container version")
 header_len = struct.unpack_from("<I", raw, 8)[0]
 total_len = struct.unpack_from("<I", raw, 36)[0]
-manifest_at, manifest_len, payload_at, payload_len = struct.unpack_from("<IIII", raw, 44)
+manifest_at = struct.unpack_from("<I", raw, 44)[0]
+manifest_len = struct.unpack_from("<I", raw, 52)[0]
+payload_at = struct.unpack_from("<I", raw, 56)[0]
+payload_len = struct.unpack_from("<I", raw, 64)[0]
 if header_len != 160 or total_len != len(raw):
     raise SystemExit("invalid container/header length")
 if manifest_at != header_len or manifest_at + manifest_len != payload_at:

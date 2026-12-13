@@ -39,7 +39,8 @@ install packages from sources you trust.
 
 ## Building and testing the MZX module
 
-Requirements: a C compiler, Python 3, and Go 1.21+ for the container writer.
+Requirements: a C compiler, Python 3.11+ for the build helpers, and Go 1.21+
+for the container writer. Cargo is needed only to run the Rust tests.
 
 ```sh
 make test          # Python, C, C++, MZX ABI; Rust tests if Cargo is installed

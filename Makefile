@@ -8,7 +8,7 @@ C_INCLUDE := -Inative/c/include
 CPP_INCLUDE := -Inative/c/include -Inative/cpp/include
 MZX_INCLUDE := -Inative/c/include -Isdk/include
 TRIPLE ?= $(shell uname -s | tr '[:upper:]' '[:lower:]')-$(shell uname -m | sed 's/^amd64$$/x86_64/')
-MZX_ARTIFACT ?= $(shell python3 -c 'import re,sys;t=open("mozhi.toml").read();m=re.search(r"(?ms)^\[release\.platforms\]\s*$(.*?)(?=^\[|\Z)",t);d=dict(re.findall(r"^\s*([\w.+-]+)\s*=\s*\"([^\"]+)\"",m.group(1) if m else "",re.M));print(d.get("$(TRIPLE)","linker.mzx"))')
+MZX_ARTIFACT ?= $(shell python3 -c 'import sys,tomllib; print(tomllib.load(open("mozhi.toml","rb"))["release"]["platforms"].get("$(TRIPLE)","linker.mzx"))')
 MZX_TOOL := $(BUILD_DIR)/mzxpkg
 MZX_LIB := $(BUILD_DIR)/linker.so
 MZX_CONTAINER := $(BUILD_DIR)/$(MZX_ARTIFACT)
