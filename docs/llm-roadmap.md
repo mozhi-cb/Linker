@@ -22,7 +22,7 @@ The MZX implementation is native C and does not require Python at runtime. The s
 
 ### 1. Upgrade and compatibility — released baseline; upgrade acceptance is being strengthened
 
-ABI v1 compatibility, binary-only packaging, checksum verification, x86-64/AArch64 hosted builds, and legacy exports are present. CI now installs v0.3.0, upgrades the same test environment to v0.4.0, and then runs both the legacy and native MZ suites. Treat this acceptance check as verified only after the hosted run against the published v0.4.0 succeeds. A dedicated rollback/partial-failure test remains open.
+ABI v1 compatibility, binary-only packaging, checksum verification, x86-64/AArch64 hosted builds, and legacy exports are present. Hosted CI installs v0.3.0 in an isolated Mozhi consumer, replaces it with v0.4.0, and executes both legacy and native MZ suites against the installed v0.4.0 package; this CLI install/upgrade smoke test passed on Ubuntu x86-64. Separate native package tests pass on x86-64 and ARM64. A dedicated rollback/partial-failure test remains open.
 
 ### 2. Tensor engine — partial
 
@@ -62,7 +62,7 @@ The v0.4.0 release includes Linux x86-64 and ARM64 packages, sidecar SHA-256 che
 
 ## Next implementation order
 
-1. Complete v0.3.0 → v0.4.0 package upgrade and installed-package MZ execution checks in CI; keep legacy API tests against the upgraded v0.4.0 package.
+1. Add rollback and partial-failure package-upgrade tests, while keeping the v0.3.0 → v0.4.0 installed-package MZ acceptance check in CI.
 2. Add shape-safe reductions and transpose, with scalar references and finite-difference coverage where differentiable.
 3. Add dtype support only with explicit storage, arithmetic, promotion, ABI, and test design; do not imply wider dtypes from float32 code.
 4. Add reusable neural layers and optimizer state after tensor ownership/mutation rules are defined.
