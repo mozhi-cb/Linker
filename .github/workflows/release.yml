@@ -1,0 +1,163 @@
+name: MZX binary release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: Build and verify (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tools/mzxpkg/go.mod
+          cache-dependency-path: tools/mzxpkg/go.mod
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve platform and package artifact
+        id: platform
+        run: |
+          set -euo pipefail
+          triple="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m | sed 's/^amd64$/x86_64/')"
+          artifact="$(python3 - "$triple" <<'PY'
+          import sys, tomllib
+          manifest = tomllib.load(open("mozhi.toml", "rb"))
+          print(manifest["release"]["platforms"][sys.argv[1]])
+          PY
+          )"
+          echo "triple=$triple" >> "$GITHUB_OUTPUT"
+          echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
+      - name: Confirm release tag matches package version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, tomllib
+          version = tomllib.load(open("mozhi.toml", "rb"))["package"]["version"]
+          if os.environ["EVENT_NAME"] == "push":
+              tag = os.environ["TAG"]
+              if tag != f"v{version}":
+                  raise SystemExit(f"release tag {tag!r} does not match package version {version!r}")
+              print(f"release version: {version}")
+          else:
+              print(f"manual build only: version {version}; no release will be published")
+          PY
+      - name: Test all available language surfaces
+        run: make test TRIPLE=${{ steps.platform.outputs.triple }}
+      - name: Build, verify, and load the MZX package
+        run: make package-test TRIPLE=${{ steps.platform.outputs.triple }}
+      - name: Create checksums and per-platform release manifest
+        env:
+          TRIPLE: ${{ steps.platform.outputs.triple }}
+          ARTIFACT: ${{ steps.platform.outputs.artifact }}
+        run: |
+          set -euo pipefail
+          (cd build && sha256sum "$ARTIFACT" > "$ARTIFACT.sha256")
+          python3 - <<'PY'
+          import hashlib, json, os, tomllib
+          manifest = tomllib.load(open("mozhi.toml", "rb"))
+          artifact = os.environ["ARTIFACT"]
+          path = os.path.join("build", artifact)
+          record = {
+              "name": manifest["package"]["name"],
+              "version": manifest["package"]["version"],
+              "abi": int(manifest["mzx"]["abi"]),
+              "format": "MZXL/1",
+              "platform": os.environ["TRIPLE"],
+              "artifact": artifact,
+              "artifact_sha256": hashlib.sha256(open(path, "rb").read()).hexdigest(),
+          }
+          output = os.path.join("build", f"release-manifest.{record['platform']}.json")
+          with open(output, "w", encoding="utf-8") as stream:
+              json.dump(record, stream, indent=2)
+              stream.write("\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linker-${{ steps.platform.outputs.triple }}
+          path: |
+            build/${{ steps.platform.outputs.artifact }}
+            build/${{ steps.platform.outputs.artifact }}.sha256
+            build/release-manifest.${{ steps.platform.outputs.triple }}.json
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: linker-linux-*
+          path: dist
+          merge-multiple: true
+      - name: Merge platform manifests and prepare default asset
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, json, os, sys, tomllib
+          manifest = tomllib.load(open("mozhi.toml", "rb"))
+          platforms = {}
+          seen_artifacts = set()
+          for filename in sorted(glob.glob("dist/release-manifest.*.json")):
+              entry = json.load(open(filename, encoding="utf-8"))
+              triple, artifact = entry["platform"], entry["artifact"]
+              if triple in platforms or artifact in seen_artifacts:
+                  raise SystemExit(f"duplicate platform/artifact in {filename}")
+              platforms[triple] = entry
+              seen_artifacts.add(artifact)
+          expected = set(manifest["release"]["platforms"])
+          if set(platforms) != expected:
+              raise SystemExit(f"built platforms {sorted(platforms)} != declared {sorted(expected)}")
+          merged = {
+              "name": manifest["package"]["name"],
+              "version": manifest["package"]["version"],
+              "abi": int(manifest["mzx"]["abi"]),
+              "format": "MZXL/1",
+              "platforms": platforms,
+          }
+          with open("dist/release-manifest.json", "w", encoding="utf-8") as stream:
+              json.dump(merged, stream, indent=2)
+              stream.write("\n")
+          default_name = manifest["release"]["artifact"]
+          source_name = manifest["release"]["platforms"]["linux-x86_64"]
+          source = os.path.join("dist", source_name)
+          if not os.path.isfile(source):
+              raise SystemExit(f"missing x86-64 default source asset {source_name}")
+          import shutil
+          shutil.copyfile(source, os.path.join("dist", default_name))
+          PY
+          (cd dist && sha256sum linker.mzx > linker.mzx.sha256)
+          cp LICENSE dist/LICENSE-Apache-2.0
+          cp LICENSE-MIT dist/LICENSE-MIT
+      - name: Publish release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Linker ${GITHUB_REF_NAME#v}" \
+            --generate-notes

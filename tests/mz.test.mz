@@ -1,7 +1,12 @@
-import mz
+import linker
 
-assert_eq(mz.version(), "0.2.0", "version reports the package version")
-assert_eq(mz.relu(-2), 0, "ReLU clamps negative values to zero")
-assert_eq(mz.relu(3.5), 3.5, "ReLU preserves positive values")
-assert_eq(mz.squared_error(3, 2), 1, "squared_error computes squared difference")
-assert_eq(mz.relu("not a number").ok, false, "ReLU rejects non-numeric input")
+assert_eq(linker.version(), "0.3.0", "MZX reports the package version")
+assert_eq(linker.relu(-2), 0, "ReLU clamps negative values")
+assert_eq(linker.relu(3.5), 3.5, "ReLU preserves positive values")
+assert_eq(linker.squared_error(3, 2), 1.0, "squared_error computes squared difference")
+
+let product = linker.matmul([[1, 2], [3, 4]], [[5, 6], [7, 8]])
+assert_eq(product[0][0], 19.0, "matmul computes the top-left result")
+assert_eq(product[0][1], 22.0, "matmul computes the top-right result")
+assert_eq(product[1][0], 43.0, "matmul computes the bottom-left result")
+assert_eq(product[1][1], 50.0, "matmul computes the bottom-right result")

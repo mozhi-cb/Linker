@@ -1,0 +1,11 @@
+{
+  "name": "linker",
+  "version": "0.3.0",
+  "module": "linker",
+  "exports": [
+    { "name": "matmul", "arity": 2 },
+    { "name": "relu", "arity": 1 },
+    { "name": "squared_error", "arity": 2 },
+    { "name": "version", "arity": 0 }
+  ]
+}

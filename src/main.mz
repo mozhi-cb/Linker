@@ -1,13 +1,13 @@
-# Linker's minimal Mozhi-facing neural math helpers.
-# Tensor/autograd and trainable layers currently live in python/linker.
+# Linker's source-mode Mozhi starter API.
+# The binary-only MZX release additionally exports native matmul(array, array).
 
 pub fn version() {
-    return "0.2.0"
+    return "0.3.0"
 }
 
 pub fn relu(value) {
     if typeof(value) != "int" and typeof(value) != "float" {
-        return { ok: false, error: "relu: value must be numeric, got " + typeof(value) }
+        return { ok: false, error: "linker.relu: value must be numeric, got " + typeof(value) }
     }
     if value < 0 {
         return 0
@@ -17,7 +17,7 @@ pub fn relu(value) {
 
 pub fn squared_error(prediction, target) {
     if (typeof(prediction) != "int" and typeof(prediction) != "float") or (typeof(target) != "int" and typeof(target) != "float") {
-        return { ok: false, error: "squared_error: prediction and target must be numeric" }
+        return { ok: false, error: "linker.squared_error: prediction and target must be numeric" }
     }
     let difference = prediction - target
     return difference * difference
