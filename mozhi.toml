@@ -1,8 +1,33 @@
 [package]
-name = "mz"
-version = "0.2.0"
-description = "Mozhi starter package for the Linker neural library"
+name = "linker"
+version = "0.3.0"
+description = "CPU neural-network primitives for Mozhi, shipped as an MZX binary module"
 authors = ["mozhi-cb"]
-license = "MIT"
-main = "src/main.mz"
+license = "Apache-2.0 AND MIT"
 type = "library"
+
+[release]
+enabled = true
+format = "mzx"
+artifact = "linker.mzx"
+install = "binary-only"
+exclude_source = true
+
+[release.platforms]
+linux-x86_64 = "linker-linux-x86_64.mzx"
+linux-aarch64 = "linker-linux-aarch64.mzx"
+
+[build]
+language = "c"
+sources = ["native/c/src/linker.c", "native/mzx/linker_module.c", "sdk/mzx_value_helpers.c"]
+include = ["native/c/include", "sdk/include"]
+
+[mzx]
+module = "linker"
+abi = "1"
+
+[mzx.exports]
+matmul = 2
+relu = 1
+squared_error = 2
+version = 0

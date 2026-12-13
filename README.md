@@ -1,45 +1,83 @@
 # Linker
 
-**Linker** is an early, CPU-first neural-network library prototype for the Mozhi
-(`.mz`) ecosystem. The first increment gives the project a working Python
-training path and small native matrix-multiplication implementations in C,
-C++, and Rust. It is an educational foundation—not a PyTorch/TensorFlow
-replacement: it currently has no GPU backend, data loaders, serialization, or
-production-scale tensor kernels.
+**Linker** is a small CPU-first neural library for Mozhi (`.mz`) with a Python
+training API and native C/C++/Rust matrix primitives. It is an early prototype,
+not a PyTorch or TensorFlow replacement: it has no GPU backend, data loaders,
+serialization, or production-scale tensor kernels.
 
-## Current layout
+## Mozhi binary package
 
-```text
-.
-├── mozhi.toml                 # Mozhi package metadata
-├── src/main.mz                # current Mozhi package entry/starter API
-├── python/
-│   ├── linker/                # eager Tensor/autograd, layers, SGD
-│   ├── tests/
-│   └── examples/train_linear.py
-├── native/
-│   ├── c/                     # float32 row-major C ABI kernel + tests
-│   ├── cpp/                   # C++ Matrix wrapper over the C kernel
-│   └── rust/                  # dependency-free Rust Matrix primitive
-├── examples/                  # Mozhi package example
-├── tests/                     # Mozhi package tests
-└── Makefile                   # Python, C, C++, and optional Rust checks
+The MZX module exports `version()`, `relu(number)`,
+`squared_error(prediction, target)`, and `matmul(left, right)`. `matmul` accepts
+rectangular 2-D nested arrays and returns a nested array. Invalid native-module
+inputs return a Mozhi error.
+
+Use a Mozhi CLI release with MZX library imports and per-platform package
+support (3.15.1 or newer). After a tagged release is published, install the
+binary-only package locally:
+
+```sh
+mz i github:mozhi-cb/Linker@v0.3.0
 ```
 
-The Python engine is the first end-to-end model API. C exposes a small stable
-kernel function, C++ wraps that ABI, and Rust contains a safe CPU matrix type.
-These are currently separate language surfaces; Python/Mozhi do not yet load
-the native libraries automatically.
+Then use the native exports from Mozhi:
+
+```mozhi
+import linker
+
+echo(linker.version())
+echo(linker.relu(-2))
+echo(linker.squared_error(3, 2))
+echo(linker.matmul([[1, 2], [3, 4]], [[5, 6], [7, 8]]))
+```
+
+The import name is `linker` (`[mzx].module`), and the package identity is
+`linker` (`[package].name`). Releases install the verified MZX container,
+manifest, and module metadata only; source files are excluded. The module is
+native code and therefore runs with the privileges of the `mz` process—only
+install packages from sources you trust.
+
+## Building and testing the MZX module
+
+Requirements: a C compiler, Python 3, and Go 1.21+ for the container writer.
+
+```sh
+make test          # Python, C, C++, MZX ABI; Rust tests if Cargo is installed
+make package       # build build/linker-linux-<arch>.mzx
+make verify        # verify and inspect the container
+make package-test  # extract, load, and test the packaged MZX payload
+```
+
+The MZX module uses Mozhi's ABI v1. The C ABI adapter delegates matrix
+multiplication to the C core. C++ and Rust currently provide separate CPU
+matrix primitives; they are not loaded by the MZX module yet.
+
+## Automated releases
+
+GitHub Actions runs checks on pushes and pull requests. Push a version tag to
+build Linux x86-64 and ARM64 MZX containers and publish a GitHub Release:
+
+```sh
+git tag v0.3.0
+git push origin v0.3.0
+```
+
+The workflow checks that the tag matches `mozhi.toml`, builds/tests each
+platform, verifies the container and ABI exports, runs the binary-only package
+smoke test, publishes SHA-256 sidecars and a combined release manifest, and
+attaches the per-platform artifacts. The x86-64 asset is also published as
+`linker.mzx` for installers that use the default artifact field.
 
 ## Python quick start
 
-No third-party Python dependency is required. From the repository root:
+The Python CPU implementation has no third-party runtime dependency. From the
+repository root:
 
 ```sh
 PYTHONPATH=python python3 python/examples/train_linear.py
 ```
 
-A minimal training loop:
+A small training loop:
 
 ```python
 from linker import Linear, SGD, Sequential, Tensor, mse
@@ -56,49 +94,34 @@ for _ in range(160):
     optimizer.step()
 ```
 
-The initial Python API includes 2-D `Tensor` values, matrix multiplication,
-addition with scalar/row-bias broadcasting, ReLU, MSE, `Linear`, `Sequential`,
-and SGD. Gradients are computed eagerly with a small reverse-mode autograd
-graph.
+The initial Python API includes 2-D tensors, matrix multiplication, scalar and
+row-bias addition, ReLU, MSE, `Linear`, `Sequential`, and SGD with eager
+reverse-mode autodiff.
 
-## Native checks
+## Project layout
 
-```sh
-make test
+```text
+mozhi.toml                 # binary-only Mozhi package and MZX build manifest
+src/main.mz                # scalar source reference (not in binary installs)
+module/metadata.json       # MZX export table
+native/c/                  # float32 matrix kernel
+native/cpp/                # C++ wrapper over the C kernel
+native/mzx/                # Mozhi MZX ABI adapter
+native/rust/               # dependency-free Rust matrix primitive
+sdk/include/mzx_abi.h      # vendored MZX ABI v1 header
+sdk/mzx_value_helpers.c    # ABI value constructors and ownership helpers
+tools/mzxpkg/              # MZXL container writer/verifier used by CI
+python/linker/             # Python tensor/autograd and neural-network API
+.github/workflows/         # test and tagged-release automation
 ```
 
-This runs Python unit tests and compiles/runs the C and C++ tests with the
-system compiler. Rust tests run when `cargo` is installed; otherwise the
-Makefile reports that they were skipped. The C++ wrapper calls the C ABI
-kernel. The Rust implementation is an independent, dependency-free CPU
-reference for matrix multiplication.
-
-## Mozhi package
-
-The Mozhi package exposes scalar `relu(value)` and `squared_error(prediction,
-target)` helpers in `src/main.mz`, with examples and tests. Its manifest names
-`src/main.mz` as the package entry point. These `.mz` helpers are not yet
-connected to the Python or native tensor engines; the trainable 2-D model API
-currently runs in Python. A future integration step can add a stable C ABI
-adapter and expose tensor/model operations to Mozhi.
-
-Mozhi's package imports and richer value features are documented for the
-interpreter. The experimental native compiler's documented baseline is much
-smaller (scalar Number/Bool/literal String, with limited numeric functions),
-so do not assume this package's map-based error returns, dynamic strings, or
-package imports work in that native engine. Check the installed CLI's version
-and engine support before running the `.mz` examples.
-
-## Design notes from `mz-http`
-
-The layout borrows the useful separation in
-[`mozhi-cb/mz-http`](https://github.com/mozhi-cb/mz-http): package manifest,
-source, examples, and tests are kept distinct. `mz-http` additionally has C
-headers/SDK files, module export metadata, tools for MZX containers, and
-release CI because it ships a compiled native module. Linker now has a native
-area too, but deliberately does not copy its binary-release machinery until
-there is a real cross-platform package artifact to publish.
+The package structure follows the native-module conventions in
+[`mozhi-cb/mz-http`](https://github.com/mozhi-cb/mz-http): ABI adapter,
+manifest export metadata, MZX tooling, verification, and binary-only release
+assets. The local `tools/mzxpkg` writer and SDK are MIT-licensed; see their
+`LICENSE-MIT` files. The rest of this repository is under Apache-2.0.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Apache-2.0 for Linker; vendored SDK and MZX packaging components include their
+MIT license notices.
