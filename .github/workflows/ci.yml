@@ -10,6 +10,18 @@ permissions:
   contents: read
 
 jobs:
+  native-cross:
+    name: Native C and MZX tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run native tensor, CPU-kernel, and MZX ABI suites
+        run: make native-test
+
   test:
     runs-on: ubuntu-latest
     steps:

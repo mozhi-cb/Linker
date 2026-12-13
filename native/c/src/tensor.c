@@ -1,0 +1,836 @@
+#include "linker_tensor.h"
+#include "linker.h"
+
+#include <math.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define LINKER_GRAPH_NODE_LIMIT 1000000u
+#define LINKER_HANDLE_ELEMENTS LINKER_TENSOR_MAX_ELEMENTS
+
+typedef enum tensor_node_op {
+    NODE_LEAF = 0,
+    NODE_ADD,
+    NODE_SUB,
+    NODE_MUL,
+    NODE_DIV,
+    NODE_MATMUL,
+    NODE_RELU,
+    NODE_SIGMOID,
+    NODE_TANH,
+    NODE_SOFTMAX,
+    NODE_MSE,
+    NODE_CROSS_ENTROPY,
+    NODE_RESHAPE,
+    NODE_SLICE
+} tensor_node_op;
+
+struct linker_tensor {
+    _Atomic size_t references;
+    size_t rank;
+    size_t shape[LINKER_TENSOR_MAX_DIMS];
+    size_t numel;
+    float *data;
+    float *grad;
+    int requires_grad;
+    int is_parameter;
+    tensor_node_op op;
+    struct linker_tensor *left;
+    struct linker_tensor *right;
+    struct linker_tensor *release_next;
+    uint64_t visit_mark;
+    size_t work_index;
+    size_t slice_axis;
+    size_t slice_start;
+    size_t slice_step;
+};
+
+static _Atomic size_t live_tensors = 0;
+static _Atomic uint64_t backward_generation = 1;
+
+static void set_error(char *error, size_t cap, const char *message) {
+    if (error && cap)
+        snprintf(error, cap, "%s", message ? message : "tensor error");
+}
+
+static int shape_numel(size_t rank, const size_t *shape, size_t *numel,
+                       char *error, size_t error_cap) {
+    size_t n = 1;
+    if (rank > LINKER_TENSOR_MAX_DIMS || (rank && !shape)) {
+        set_error(error, error_cap, "tensor rank exceeds supported dimensions");
+        return 0;
+    }
+    for (size_t i = 0; i < rank; ++i) {
+        if (shape[i] == 0 || shape[i] > SIZE_MAX / n) {
+            set_error(error, error_cap, "tensor shape contains an invalid dimension");
+            return 0;
+        }
+        n *= shape[i];
+        if (n > LINKER_HANDLE_ELEMENTS) {
+            set_error(error, error_cap, "tensor exceeds the maximum element count");
+            return 0;
+        }
+    }
+    *numel = n;
+    return 1;
+}
+
+static linker_tensor *tensor_alloc(size_t rank, const size_t *shape, int requires_grad,
+                                   int is_parameter, char *error, size_t error_cap) {
+    size_t numel;
+    if (!shape_numel(rank, shape, &numel, error, error_cap))
+        return NULL;
+    linker_tensor *tensor = (linker_tensor *)calloc(1, sizeof(*tensor));
+    if (!tensor) {
+        set_error(error, error_cap, "out of memory allocating tensor");
+        return NULL;
+    }
+    tensor->data = (float *)malloc(numel * sizeof(*tensor->data));
+    if (!tensor->data) {
+        free(tensor);
+        set_error(error, error_cap, "out of memory allocating tensor data");
+        return NULL;
+    }
+    if (requires_grad) {
+        tensor->grad = (float *)calloc(numel, sizeof(*tensor->grad));
+        if (!tensor->grad) {
+            free(tensor->data);
+            free(tensor);
+            set_error(error, error_cap, "out of memory allocating tensor gradients");
+            return NULL;
+        }
+    }
+    atomic_init(&tensor->references, 1);
+    tensor->rank = rank;
+    tensor->numel = numel;
+    if (rank)
+        memcpy(tensor->shape, shape, rank * sizeof(*shape));
+    tensor->requires_grad = requires_grad != 0;
+    tensor->is_parameter = is_parameter != 0;
+    tensor->op = NODE_LEAF;
+    atomic_fetch_add_explicit(&live_tensors, 1, memory_order_relaxed);
+    return tensor;
+}
+
+linker_tensor *linker_tensor_new(const float *data, size_t rank, const size_t *shape,
+                                 int requires_grad, int is_parameter,
+                                 char *error, size_t error_cap) {
+    size_t numel;
+    if (!data || !shape_numel(rank, shape, &numel, error, error_cap)) {
+        if (!data)
+            set_error(error, error_cap, "tensor data must not be null");
+        return NULL;
+    }
+    linker_tensor *tensor = tensor_alloc(rank, shape, requires_grad, is_parameter,
+                                         error, error_cap);
+    if (!tensor)
+        return NULL;
+    for (size_t i = 0; i < numel; ++i) {
+        if (!isfinite(data[i])) {
+            linker_tensor_release(tensor);
+            set_error(error, error_cap, "tensor data must contain finite float32 values");
+            return NULL;
+        }
+        tensor->data[i] = data[i];
+    }
+    return tensor;
+}
+
+linker_tensor *linker_tensor_zeros(size_t rank, const size_t *shape,
+                                   int requires_grad, int is_parameter,
+                                   char *error, size_t error_cap) {
+    linker_tensor *tensor = tensor_alloc(rank, shape, requires_grad, is_parameter,
+                                         error, error_cap);
+    if (tensor)
+        memset(tensor->data, 0, tensor->numel * sizeof(*tensor->data));
+    return tensor;
+}
+
+linker_tensor *linker_tensor_retain(linker_tensor *tensor) {
+    if (tensor)
+        atomic_fetch_add_explicit(&tensor->references, 1, memory_order_relaxed);
+    return tensor;
+}
+
+void linker_tensor_release(linker_tensor *tensor) {
+    if (!tensor || atomic_fetch_sub_explicit(&tensor->references, 1, memory_order_acq_rel) != 1)
+        return;
+    linker_tensor *pending = tensor;
+    while (pending) {
+        linker_tensor *current = pending;
+        pending = current->release_next;
+        linker_tensor *parents[2] = {current->left, current->right};
+        free(current->data);
+        free(current->grad);
+        atomic_fetch_sub_explicit(&live_tensors, 1, memory_order_relaxed);
+        free(current);
+        for (size_t i = 0; i < 2; ++i) {
+            linker_tensor *parent = parents[i];
+            if (parent && atomic_fetch_sub_explicit(&parent->references, 1,
+                                                    memory_order_acq_rel) == 1) {
+                parent->release_next = pending;
+                pending = parent;
+            }
+        }
+    }
+}
+
+size_t linker_tensor_rank(const linker_tensor *tensor) { return tensor ? tensor->rank : 0; }
+size_t linker_tensor_dim(const linker_tensor *tensor, size_t axis) {
+    return tensor && axis < tensor->rank ? tensor->shape[axis] : 0;
+}
+size_t linker_tensor_numel(const linker_tensor *tensor) { return tensor ? tensor->numel : 0; }
+const float *linker_tensor_data(const linker_tensor *tensor) { return tensor ? tensor->data : NULL; }
+const float *linker_tensor_grad(const linker_tensor *tensor) { return tensor ? tensor->grad : NULL; }
+int linker_tensor_requires_grad(const linker_tensor *tensor) { return tensor && tensor->requires_grad; }
+int linker_tensor_is_parameter(const linker_tensor *tensor) { return tensor && tensor->is_parameter; }
+size_t linker_tensor_live_count(void) { return atomic_load_explicit(&live_tensors, memory_order_relaxed); }
+
+static linker_tensor *result_tensor(size_t rank, const size_t *shape, int requires_grad,
+                                    tensor_node_op op, linker_tensor *left,
+                                    linker_tensor *right, char *error, size_t error_cap) {
+    linker_tensor *out = tensor_alloc(rank, shape, requires_grad, 0, error, error_cap);
+    if (!out)
+        return NULL;
+    out->op = op;
+    if (requires_grad) {
+        out->left = linker_tensor_retain(left);
+        out->right = linker_tensor_retain(right);
+    }
+    return out;
+}
+
+static void make_strides(size_t rank, const size_t *shape, size_t *strides) {
+    size_t stride = 1;
+    for (size_t i = rank; i > 0; --i) {
+        strides[i - 1] = stride;
+        stride *= shape[i - 1];
+    }
+}
+
+static size_t broadcast_offset(size_t flat, const linker_tensor *tensor,
+                               size_t out_rank, const size_t *out_shape,
+                               const size_t *out_strides) {
+    size_t in_strides[LINKER_TENSOR_MAX_DIMS] = {0};
+    make_strides(tensor->rank, tensor->shape, in_strides);
+    const size_t lead = out_rank - tensor->rank;
+    size_t offset = 0;
+    for (size_t axis = 0; axis < out_rank; ++axis) {
+        size_t coordinate = (flat / out_strides[axis]) % out_shape[axis];
+        if (axis >= lead && tensor->shape[axis - lead] != 1)
+            offset += coordinate * in_strides[axis - lead];
+    }
+    return offset;
+}
+
+static int broadcast_shape(const linker_tensor *a, const linker_tensor *b,
+                           size_t *rank_out, size_t *shape_out,
+                           char *error, size_t error_cap) {
+    size_t rank = a->rank > b->rank ? a->rank : b->rank;
+    size_t lead_a = rank - a->rank;
+    size_t lead_b = rank - b->rank;
+    for (size_t i = 0; i < rank; ++i) {
+        size_t ad = i < lead_a ? 1 : a->shape[i - lead_a];
+        size_t bd = i < lead_b ? 1 : b->shape[i - lead_b];
+        if (ad != bd && ad != 1 && bd != 1) {
+            set_error(error, error_cap, "tensor shapes are not broadcast-compatible");
+            return 0;
+        }
+        shape_out[i] = ad > bd ? ad : bd;
+    }
+    *rank_out = rank;
+    return 1;
+}
+
+linker_tensor *linker_tensor_binary(const linker_tensor *a, const linker_tensor *b,
+                                    linker_binary_op op, char *error, size_t error_cap) {
+    if (!a || !b || op < LINKER_OP_ADD || op > LINKER_OP_DIV) {
+        set_error(error, error_cap, "binary tensor operation received invalid input");
+        return NULL;
+    }
+    size_t shape[LINKER_TENSOR_MAX_DIMS] = {0}, rank = 0, numel = 1;
+    if (!broadcast_shape(a, b, &rank, shape, error, error_cap) ||
+        !shape_numel(rank, shape, &numel, error, error_cap))
+        return NULL;
+    linker_tensor *out = result_tensor(rank, shape, a->requires_grad || b->requires_grad,
+                                        (tensor_node_op)(NODE_ADD + op),
+                                        (linker_tensor *)a, (linker_tensor *)b,
+                                        error, error_cap);
+    if (!out)
+        return NULL;
+    size_t strides[LINKER_TENSOR_MAX_DIMS] = {0};
+    make_strides(rank, shape, strides);
+    for (size_t i = 0; i < numel; ++i) {
+        float av = a->data[broadcast_offset(i, a, rank, shape, strides)];
+        float bv = b->data[broadcast_offset(i, b, rank, shape, strides)];
+        switch (op) {
+            case LINKER_OP_ADD: out->data[i] = av + bv; break;
+            case LINKER_OP_SUB: out->data[i] = av - bv; break;
+            case LINKER_OP_MUL: out->data[i] = av * bv; break;
+            case LINKER_OP_DIV:
+                if (bv == 0.0f) {
+                    linker_tensor_release(out);
+                    set_error(error, error_cap, "division by zero in tensor operation");
+                    return NULL;
+                }
+                out->data[i] = av / bv;
+                break;
+        }
+        if (!isfinite(out->data[i])) {
+            linker_tensor_release(out);
+            set_error(error, error_cap, "tensor operation produced a non-finite result");
+            return NULL;
+        }
+    }
+    return out;
+}
+
+linker_tensor *linker_tensor_matmul(const linker_tensor *a, const linker_tensor *b,
+                                    char *error, size_t error_cap) {
+    if (!a || !b || a->rank != 2 || b->rank != 2) {
+        set_error(error, error_cap, "matmul requires two rank-2 tensors");
+        return NULL;
+    }
+    if (a->shape[1] != b->shape[0]) {
+        set_error(error, error_cap, "matmul inner dimensions do not match");
+        return NULL;
+    }
+    size_t shape[2] = {a->shape[0], b->shape[1]};
+    linker_tensor *out = result_tensor(2, shape, a->requires_grad || b->requires_grad,
+                                        NODE_MATMUL, (linker_tensor *)a,
+                                        (linker_tensor *)b, error, error_cap);
+    if (!out)
+        return NULL;
+    if (linker_matmul_f32(a->data, b->data, out->data,
+                          (int32_t)a->shape[0], (int32_t)a->shape[1],
+                          (int32_t)b->shape[1]) != LINKER_OK) {
+        linker_tensor_release(out);
+        set_error(error, error_cap, "native matrix kernel rejected the tensor shape");
+        return NULL;
+    }
+    for (size_t i = 0; i < out->numel; ++i) {
+        if (!isfinite(out->data[i])) {
+            linker_tensor_release(out);
+            set_error(error, error_cap, "matmul produced a non-finite result");
+            return NULL;
+        }
+    }
+    return out;
+}
+
+linker_tensor *linker_tensor_unary(const linker_tensor *input, linker_unary_op op,
+                                   char *error, size_t error_cap) {
+    if (!input || op < LINKER_OP_RELU || op > LINKER_OP_SOFTMAX) {
+        set_error(error, error_cap, "unary tensor operation received invalid input");
+        return NULL;
+    }
+    if (op == LINKER_OP_SOFTMAX && (input->rank == 0 || input->shape[input->rank - 1] == 0)) {
+        set_error(error, error_cap, "softmax requires a non-scalar tensor");
+        return NULL;
+    }
+    linker_tensor *out = result_tensor(input->rank, input->shape, input->requires_grad,
+                                        (tensor_node_op)(NODE_RELU + op),
+                                        (linker_tensor *)input, NULL, error, error_cap);
+    if (!out)
+        return NULL;
+    if (op == LINKER_OP_SOFTMAX) {
+        size_t classes = input->shape[input->rank - 1];
+        size_t groups = input->numel / classes;
+        for (size_t g = 0; g < groups; ++g) {
+            size_t base = g * classes;
+            float max_value = input->data[base];
+            for (size_t c = 1; c < classes; ++c)
+                if (input->data[base + c] > max_value) max_value = input->data[base + c];
+            float sum = 0.0f;
+            for (size_t c = 0; c < classes; ++c) {
+                out->data[base + c] = expf(input->data[base + c] - max_value);
+                sum += out->data[base + c];
+            }
+            if (!isfinite(sum) || sum <= 0.0f) {
+                linker_tensor_release(out);
+                set_error(error, error_cap, "softmax normalization failed");
+                return NULL;
+            }
+            for (size_t c = 0; c < classes; ++c)
+                out->data[base + c] /= sum;
+        }
+        return out;
+    }
+    for (size_t i = 0; i < input->numel; ++i) {
+        float x = input->data[i];
+        switch (op) {
+            case LINKER_OP_RELU: out->data[i] = x > 0.0f ? x : 0.0f; break;
+            case LINKER_OP_SIGMOID:
+                out->data[i] = x >= 0.0f ? 1.0f / (1.0f + expf(-x)) :
+                               expf(x) / (1.0f + expf(x));
+                break;
+            case LINKER_OP_TANH: out->data[i] = tanhf(x); break;
+            case LINKER_OP_SOFTMAX: break;
+        }
+    }
+    return out;
+}
+
+linker_tensor *linker_tensor_mse(const linker_tensor *prediction,
+                                 const linker_tensor *target,
+                                 char *error, size_t error_cap) {
+    if (!prediction || !target || prediction->rank != target->rank) {
+        set_error(error, error_cap, "MSE requires tensors with equal shapes");
+        return NULL;
+    }
+    for (size_t i = 0; i < prediction->rank; ++i) {
+        if (prediction->shape[i] != target->shape[i]) {
+            set_error(error, error_cap, "MSE requires tensors with equal shapes");
+            return NULL;
+        }
+    }
+    linker_tensor *out = result_tensor(0, NULL,
+        prediction->requires_grad || target->requires_grad, NODE_MSE,
+        (linker_tensor *)prediction, (linker_tensor *)target, error, error_cap);
+    if (!out)
+        return NULL;
+    double total = 0.0;
+    for (size_t i = 0; i < prediction->numel; ++i) {
+        double diff = (double)prediction->data[i] - target->data[i];
+        total += diff * diff;
+    }
+    out->data[0] = (float)(total / (double)prediction->numel);
+    if (!isfinite(out->data[0])) {
+        linker_tensor_release(out);
+        set_error(error, error_cap, "MSE produced a non-finite result");
+        return NULL;
+    }
+    return out;
+}
+
+linker_tensor *linker_tensor_cross_entropy(const linker_tensor *logits,
+                                           const linker_tensor *targets,
+                                           char *error, size_t error_cap) {
+    if (!logits || !targets || logits->rank == 0 || logits->rank != targets->rank) {
+        set_error(error, error_cap, "cross entropy requires equal non-scalar tensor shapes");
+        return NULL;
+    }
+    for (size_t i = 0; i < logits->rank; ++i) {
+        if (logits->shape[i] != targets->shape[i]) {
+            set_error(error, error_cap, "cross entropy requires equal tensor shapes");
+            return NULL;
+        }
+    }
+    size_t classes = logits->shape[logits->rank - 1];
+    size_t groups = logits->numel / classes;
+    linker_tensor *out = result_tensor(0, NULL, logits->requires_grad || targets->requires_grad,
+        NODE_CROSS_ENTROPY, (linker_tensor *)logits, (linker_tensor *)targets,
+        error, error_cap);
+    if (!out)
+        return NULL;
+    double total_loss = 0.0;
+    for (size_t g = 0; g < groups; ++g) {
+        size_t base = g * classes;
+        float maximum = logits->data[base];
+        for (size_t c = 1; c < classes; ++c)
+            if (logits->data[base + c] > maximum) maximum = logits->data[base + c];
+        double sum_exp = 0.0, target_sum = 0.0;
+        for (size_t c = 0; c < classes; ++c) {
+            sum_exp += exp((double)logits->data[base + c] - maximum);
+            float target = targets->data[base + c];
+            if (target < 0.0f) {
+                linker_tensor_release(out);
+                set_error(error, error_cap, "cross entropy targets must be nonnegative distributions");
+                return NULL;
+            }
+            target_sum += target;
+        }
+        if (!isfinite(sum_exp) || sum_exp <= 0.0 || fabs(target_sum - 1.0) > 1e-3) {
+            linker_tensor_release(out);
+            set_error(error, error_cap, "cross entropy target rows must sum to one");
+            return NULL;
+        }
+        double log_partition = log(sum_exp) + maximum;
+        for (size_t c = 0; c < classes; ++c)
+            total_loss += (double)targets->data[base + c] *
+                          (log_partition - logits->data[base + c]);
+    }
+    out->data[0] = (float)(total_loss / groups);
+    if (!isfinite(out->data[0])) {
+        linker_tensor_release(out);
+        set_error(error, error_cap, "cross entropy produced a non-finite result");
+        return NULL;
+    }
+    return out;
+}
+
+linker_tensor *linker_tensor_linear(const linker_tensor *input,
+                                    const linker_tensor *weight,
+                                    const linker_tensor *bias,
+                                    char *error, size_t error_cap) {
+    if (!input || !weight || input->rank != 2 || weight->rank != 2 ||
+        input->shape[1] != weight->shape[0]) {
+        set_error(error, error_cap, "linear expects input [batch,in] and weight [in,out]");
+        return NULL;
+    }
+    linker_tensor *product = linker_tensor_matmul(input, weight, error, error_cap);
+    if (!product)
+        return NULL;
+    if (!bias)
+        return product;
+    linker_tensor *output = linker_tensor_binary(product, bias, LINKER_OP_ADD, error, error_cap);
+    linker_tensor_release(product);
+    if (!output)
+        return NULL;
+    if (output->rank != 2 || output->shape[1] != weight->shape[1]) {
+        linker_tensor_release(output);
+        set_error(error, error_cap, "linear bias must broadcast across the output features");
+        return NULL;
+    }
+    return output;
+}
+
+linker_tensor *linker_tensor_reshape(const linker_tensor *input, size_t rank,
+                                     const size_t *shape, char *error, size_t error_cap) {
+    size_t numel;
+    if (!input || !shape_numel(rank, shape, &numel, error, error_cap)) {
+        if (!input) set_error(error, error_cap, "reshape requires an input tensor");
+        return NULL;
+    }
+    if (numel != input->numel) {
+        set_error(error, error_cap, "reshape must preserve the tensor element count");
+        return NULL;
+    }
+    linker_tensor *out = result_tensor(rank, shape, input->requires_grad, NODE_RESHAPE,
+                                       (linker_tensor *)input, NULL, error, error_cap);
+    if (!out) return NULL;
+    memcpy(out->data, input->data, numel * sizeof(*out->data));
+    return out;
+}
+
+linker_tensor *linker_tensor_slice(const linker_tensor *input, size_t axis,
+                                   size_t start, size_t stop, size_t step,
+                                   char *error, size_t error_cap) {
+    if (!input || axis >= input->rank || step == 0 || start >= stop ||
+        stop > input->shape[axis]) {
+        set_error(error, error_cap, "slice requires valid axis, bounds, and positive step");
+        return NULL;
+    }
+    size_t shape[LINKER_TENSOR_MAX_DIMS];
+    memcpy(shape, input->shape, input->rank * sizeof(*shape));
+    shape[axis] = ((stop - start - 1) / step) + 1;
+    linker_tensor *out = result_tensor(input->rank, shape, input->requires_grad, NODE_SLICE,
+                                       (linker_tensor *)input, NULL, error, error_cap);
+    if (!out) return NULL;
+    out->slice_axis = axis;
+    out->slice_start = start;
+    out->slice_step = step;
+    size_t in_strides[LINKER_TENSOR_MAX_DIMS] = {0};
+    size_t out_strides[LINKER_TENSOR_MAX_DIMS] = {0};
+    make_strides(input->rank, input->shape, in_strides);
+    make_strides(out->rank, out->shape, out_strides);
+    for (size_t flat = 0; flat < out->numel; ++flat) {
+        size_t index = 0;
+        for (size_t d = 0; d < out->rank; ++d) {
+            size_t coordinate = (flat / out_strides[d]) % out->shape[d];
+            if (d == axis) coordinate = start + coordinate * step;
+            index += coordinate * in_strides[d];
+        }
+        out->data[flat] = input->data[index];
+    }
+    return out;
+}
+
+linker_tensor_status linker_tensor_get(const linker_tensor *tensor,
+                                       const size_t *indices, size_t index_count,
+                                       float *value, char *error, size_t error_cap) {
+    if (!tensor || !value || index_count != tensor->rank ||
+        (index_count && !indices)) {
+        set_error(error, error_cap, "tensor index rank does not match tensor rank");
+        return LINKER_TENSOR_INVALID_ARGUMENT;
+    }
+    size_t strides[LINKER_TENSOR_MAX_DIMS] = {0};
+    make_strides(tensor->rank, tensor->shape, strides);
+    size_t offset = 0;
+    for (size_t axis = 0; axis < tensor->rank; ++axis) {
+        if (indices[axis] >= tensor->shape[axis]) {
+            set_error(error, error_cap, "tensor index is out of bounds");
+            return LINKER_TENSOR_SHAPE_ERROR;
+        }
+        offset += indices[axis] * strides[axis];
+    }
+    *value = tensor->data[offset];
+    return LINKER_TENSOR_OK;
+}
+
+typedef struct graph_frame {
+    linker_tensor *tensor;
+    int expanded;
+} graph_frame;
+
+typedef struct tensor_work {
+    linker_tensor *tensor;
+    float *delta;
+} tensor_work;
+
+typedef struct graph_vectors {
+    graph_frame *stack;
+    size_t stack_len, stack_cap;
+    linker_tensor **topo;
+    size_t topo_len, topo_cap;
+} graph_vectors;
+
+static int push_frame(graph_vectors *v, linker_tensor *t, int expanded) {
+    if (v->stack_len == v->stack_cap) {
+        size_t cap = v->stack_cap ? v->stack_cap * 2 : 64;
+        graph_frame *next = (graph_frame *)realloc(v->stack, cap * sizeof(*next));
+        if (!next) return 0;
+        v->stack = next; v->stack_cap = cap;
+    }
+    v->stack[v->stack_len++] = (graph_frame){t, expanded};
+    return 1;
+}
+
+static int push_topo(graph_vectors *v, linker_tensor *t) {
+    if (v->topo_len == v->topo_cap) {
+        size_t cap = v->topo_cap ? v->topo_cap * 2 : 64;
+        if (cap > LINKER_GRAPH_NODE_LIMIT) return 0;
+        linker_tensor **next = (linker_tensor **)realloc(v->topo, cap * sizeof(*next));
+        if (!next) return 0;
+        v->topo = next; v->topo_cap = cap;
+    }
+    v->topo[v->topo_len++] = t;
+    return 1;
+}
+
+static size_t binary_input_offset(const linker_tensor *out, const linker_tensor *in,
+                                  size_t flat) {
+    size_t out_strides[LINKER_TENSOR_MAX_DIMS] = {0};
+    size_t in_strides[LINKER_TENSOR_MAX_DIMS] = {0};
+    make_strides(out->rank, out->shape, out_strides);
+    make_strides(in->rank, in->shape, in_strides);
+    size_t lead = out->rank - in->rank, offset = 0;
+    for (size_t axis = 0; axis < out->rank; ++axis) {
+        size_t coordinate = (flat / out_strides[axis]) % out->shape[axis];
+        if (axis >= lead && in->shape[axis - lead] != 1)
+            offset += coordinate * in_strides[axis - lead];
+    }
+    return offset;
+}
+
+static void add_delta(tensor_work *works, size_t count, linker_tensor *parent,
+                      size_t index, float value) {
+    if (!parent || !parent->requires_grad)
+        return;
+    size_t wi = parent->work_index;
+    if (wi < count && works[wi].tensor == parent)
+        works[wi].delta[index] += value;
+}
+
+linker_tensor_status linker_tensor_backward(linker_tensor *output,
+                                           char *error, size_t error_cap) {
+    if (!output || !output->requires_grad || !output->grad) {
+        set_error(error, error_cap, "backward requires a differentiable output tensor");
+        return LINKER_TENSOR_NOT_DIFFERENTIABLE;
+    }
+    if (output->numel != 1) {
+        set_error(error, error_cap, "backward requires a scalar output; reduce the tensor first");
+        return LINKER_TENSOR_SHAPE_ERROR;
+    }
+    graph_vectors graph = {0};
+    uint64_t generation = atomic_fetch_add_explicit(&backward_generation, 1, memory_order_relaxed) + 1;
+    if (generation == 0)
+        generation = atomic_fetch_add_explicit(&backward_generation, 1, memory_order_relaxed) + 1;
+    if (!push_frame(&graph, output, 0)) goto oom;
+    while (graph.stack_len) {
+        graph_frame frame = graph.stack[--graph.stack_len];
+        linker_tensor *t = frame.tensor;
+        if (frame.expanded) {
+            if (!push_topo(&graph, t)) goto oom;
+            continue;
+        }
+        if (t->visit_mark == generation)
+            continue;
+        t->visit_mark = generation;
+        if (graph.topo_len >= LINKER_GRAPH_NODE_LIMIT) goto oom;
+        if (!push_frame(&graph, t, 1)) goto oom;
+        if (t->right && t->right->requires_grad && t->right->visit_mark != generation &&
+            !push_frame(&graph, t->right, 0)) goto oom;
+        if (t->left && t->left->requires_grad && t->left->visit_mark != generation &&
+            !push_frame(&graph, t->left, 0)) goto oom;
+    }
+    if (graph.topo_len == 0) {
+        free(graph.stack); free(graph.topo);
+        set_error(error, error_cap, "backward graph contains no output node");
+        return LINKER_TENSOR_INVALID_ARGUMENT;
+    }
+    tensor_work *works = (tensor_work *)calloc(graph.topo_len, sizeof(*works));
+    if (!works) goto oom;
+    for (size_t i = 0; i < graph.topo_len; ++i) {
+        works[i].tensor = graph.topo[i];
+        works[i].tensor->work_index = i;
+        if (works[i].tensor->requires_grad) {
+            works[i].delta = (float *)calloc(works[i].tensor->numel, sizeof(float));
+            if (!works[i].delta) {
+                for (size_t j = 0; j < i; ++j) free(works[j].delta);
+                free(works);
+                goto oom;
+            }
+        }
+    }
+    if (!works[graph.topo_len - 1].delta) {
+        for (size_t i = 0; i < graph.topo_len; ++i) free(works[i].delta);
+        free(works); free(graph.stack); free(graph.topo);
+        set_error(error, error_cap, "backward output is not differentiable");
+        return LINKER_TENSOR_NOT_DIFFERENTIABLE;
+    }
+    works[graph.topo_len - 1].delta[0] = 1.0f;
+    for (size_t rev = graph.topo_len; rev > 0; --rev) {
+        size_t i = rev - 1;
+        linker_tensor *t = works[i].tensor;
+        float *delta = works[i].delta;
+        if (!delta) continue;
+        linker_tensor *a = t->left, *b = t->right;
+        if (!a) continue;
+        if (t->op >= NODE_ADD && t->op <= NODE_DIV) {
+            for (size_t k = 0; k < t->numel; ++k) {
+                size_t ai = binary_input_offset(t, a, k);
+                size_t bi = binary_input_offset(t, b, k);
+                float g = delta[k], av = a->data[ai], bv = b->data[bi];
+                switch (t->op) {
+                    case NODE_ADD: add_delta(works, graph.topo_len, a, ai, g); add_delta(works, graph.topo_len, b, bi, g); break;
+                    case NODE_SUB: add_delta(works, graph.topo_len, a, ai, g); add_delta(works, graph.topo_len, b, bi, -g); break;
+                    case NODE_MUL: add_delta(works, graph.topo_len, a, ai, g * bv); add_delta(works, graph.topo_len, b, bi, g * av); break;
+                    case NODE_DIV: add_delta(works, graph.topo_len, a, ai, g / bv); add_delta(works, graph.topo_len, b, bi, -g * av / (bv * bv)); break;
+                    default: break;
+                }
+            }
+        } else if (t->op == NODE_MATMUL) {
+            size_t rows = a->shape[0], inner = a->shape[1], cols = b->shape[1];
+            for (size_t r = 0; r < rows; ++r)
+                for (size_t k = 0; k < inner; ++k)
+                    for (size_t c = 0; c < cols; ++c) {
+                        float g = delta[r * cols + c];
+                        add_delta(works, graph.topo_len, a, r * inner + k, g * b->data[k * cols + c]);
+                        add_delta(works, graph.topo_len, b, k * cols + c, a->data[r * inner + k] * g);
+                    }
+        } else if (t->op == NODE_RELU || t->op == NODE_SIGMOID || t->op == NODE_TANH) {
+            for (size_t k = 0; k < t->numel; ++k) {
+                float derivative = 0.0f;
+                if (t->op == NODE_RELU) derivative = a->data[k] > 0.0f ? 1.0f : 0.0f;
+                else if (t->op == NODE_SIGMOID) derivative = t->data[k] * (1.0f - t->data[k]);
+                else derivative = 1.0f - t->data[k] * t->data[k];
+                add_delta(works, graph.topo_len, a, k, delta[k] * derivative);
+            }
+        } else if (t->op == NODE_RESHAPE) {
+            for (size_t k = 0; k < t->numel; ++k)
+                add_delta(works, graph.topo_len, a, k, delta[k]);
+        } else if (t->op == NODE_SLICE) {
+            size_t out_strides[LINKER_TENSOR_MAX_DIMS] = {0};
+            size_t in_strides[LINKER_TENSOR_MAX_DIMS] = {0};
+            make_strides(t->rank, t->shape, out_strides);
+            make_strides(a->rank, a->shape, in_strides);
+            for (size_t flat = 0; flat < t->numel; ++flat) {
+                size_t index = 0;
+                for (size_t d = 0; d < t->rank; ++d) {
+                    size_t coordinate = (flat / out_strides[d]) % t->shape[d];
+                    if (d == t->slice_axis)
+                        coordinate = t->slice_start + coordinate * t->slice_step;
+                    index += coordinate * in_strides[d];
+                }
+                add_delta(works, graph.topo_len, a, index, delta[flat]);
+            }
+        } else if (t->op == NODE_SOFTMAX) {
+            size_t classes = t->shape[t->rank - 1], groups = t->numel / classes;
+            for (size_t g = 0; g < groups; ++g) {
+                size_t base = g * classes;
+                float dot = 0.0f;
+                for (size_t c = 0; c < classes; ++c) dot += delta[base + c] * t->data[base + c];
+                for (size_t c = 0; c < classes; ++c)
+                    add_delta(works, graph.topo_len, a, base + c,
+                              t->data[base + c] * (delta[base + c] - dot));
+            }
+        } else if (t->op == NODE_MSE) {
+            size_t n = a->numel;
+            float scale = 2.0f * delta[0] / (float)n;
+            for (size_t k = 0; k < n; ++k) {
+                float diff = a->data[k] - b->data[k];
+                add_delta(works, graph.topo_len, a, k, scale * diff);
+                add_delta(works, graph.topo_len, b, k, -scale * diff);
+            }
+        } else if (t->op == NODE_CROSS_ENTROPY) {
+            size_t classes = a->shape[a->rank - 1], groups = a->numel / classes;
+            for (size_t g = 0; g < groups; ++g) {
+                size_t base = g * classes;
+                float max_value = a->data[base], sum_exp = 0.0f;
+                for (size_t c = 1; c < classes; ++c)
+                    if (a->data[base + c] > max_value) max_value = a->data[base + c];
+                for (size_t c = 0; c < classes; ++c) sum_exp += expf(a->data[base + c] - max_value);
+                float log_partition = max_value + logf(sum_exp);
+                for (size_t c = 0; c < classes; ++c) {
+                    float prob = expf(a->data[base + c] - max_value) / sum_exp;
+                    add_delta(works, graph.topo_len, a, base + c,
+                              delta[0] * (prob - b->data[base + c]) / (float)groups);
+                    if (b->requires_grad)
+                        add_delta(works, graph.topo_len, b, base + c,
+                                  delta[0] * (log_partition - a->data[base + c]) /
+                                  (float)groups);
+                }
+            }
+        }
+    }
+    for (size_t i = 0; i < graph.topo_len; ++i) {
+        if (!works[i].delta) continue;
+        linker_tensor *t = works[i].tensor;
+        for (size_t k = 0; k < t->numel; ++k) {
+            if (!isfinite(works[i].delta[k]) || !isfinite(t->grad[k] + works[i].delta[k])) {
+                for (size_t j = 0; j < graph.topo_len; ++j) free(works[j].delta);
+                free(works); free(graph.stack); free(graph.topo);
+                set_error(error, error_cap, "backward produced a non-finite gradient");
+                return LINKER_TENSOR_NUMERIC_ERROR;
+            }
+        }
+    }
+    for (size_t i = 0; i < graph.topo_len; ++i) {
+        if (!works[i].delta) continue;
+        linker_tensor *t = works[i].tensor;
+        for (size_t k = 0; k < t->numel; ++k)
+            t->grad[k] += works[i].delta[k];
+    }
+    for (size_t i = 0; i < graph.topo_len; ++i) free(works[i].delta);
+    free(works); free(graph.stack); free(graph.topo);
+    return LINKER_TENSOR_OK;
+
+oom:
+    free(graph.stack); free(graph.topo);
+    set_error(error, error_cap, "out of memory or graph too large during backward");
+    return LINKER_TENSOR_OUT_OF_MEMORY;
+}
+
+linker_tensor_status linker_tensor_zero_grad(linker_tensor *tensor,
+                                             char *error, size_t error_cap) {
+    if (!tensor || !tensor->requires_grad || !tensor->grad) {
+        set_error(error, error_cap, "zero_grad requires a differentiable tensor");
+        return LINKER_TENSOR_NOT_DIFFERENTIABLE;
+    }
+    memset(tensor->grad, 0, tensor->numel * sizeof(*tensor->grad));
+    return LINKER_TENSOR_OK;
+}
+
+linker_tensor_status linker_tensor_sgd_step(linker_tensor *parameter, float learning_rate,
+                                            char *error, size_t error_cap) {
+    if (!parameter || !parameter->is_parameter || !parameter->requires_grad || !parameter->grad) {
+        set_error(error, error_cap, "SGD step requires a trainable parameter tensor");
+        return LINKER_TENSOR_INVALID_ARGUMENT;
+    }
+    if (!isfinite(learning_rate) || learning_rate <= 0.0f) {
+        set_error(error, error_cap, "SGD learning rate must be a positive finite number");
+        return LINKER_TENSOR_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0; i < parameter->numel; ++i) {
+        if (!isfinite(parameter->data[i] - learning_rate * parameter->grad[i])) {
+            set_error(error, error_cap, "SGD update would produce a non-finite parameter");
+            return LINKER_TENSOR_NUMERIC_ERROR;
+        }
+    }
+    for (size_t i = 0; i < parameter->numel; ++i)
+        parameter->data[i] -= learning_rate * parameter->grad[i];
+    return LINKER_TENSOR_OK;
+}

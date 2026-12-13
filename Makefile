@@ -8,17 +8,26 @@ C_INCLUDE := -Inative/c/include
 CPP_INCLUDE := -Inative/c/include -Inative/cpp/include
 MZX_INCLUDE := -Inative/c/include -Isdk/include
 TRIPLE ?= $(shell uname -s | tr '[:upper:]' '[:lower:]')-$(shell uname -m | sed 's/^amd64$$/x86_64/')
-MZX_ARTIFACT ?= $(shell python3 -c 'import sys,tomllib; print(tomllib.load(open("mozhi.toml","rb"))["release"]["platforms"].get("$(TRIPLE)","linker.mzx"))')
+MZX_ARTIFACT ?= $(shell sed -n 's/^$(TRIPLE) = "\([^"]*\)"$$/\1/p' mozhi.toml | head -n 1)
+ifeq ($(strip $(MZX_ARTIFACT)),)
+MZX_ARTIFACT := linker.mzx
+endif
 MZX_TOOL := $(BUILD_DIR)/mzxpkg
 MZX_LIB := $(BUILD_DIR)/linker.so
 MZX_CONTAINER := $(BUILD_DIR)/$(MZX_ARTIFACT)
-MZX_SOURCES := native/c/src/linker.c native/mzx/linker_module.c sdk/mzx_value_helpers.c
+MZX_SOURCES := native/c/src/linker.c native/c/src/tensor.c native/mzx/linker_module.c native/mzx/tensor_api.c sdk/mzx_value_helpers.c
 
-.PHONY: all test test-python test-c test-cpp test-rust test-mzx package verify package-test clean
+.PHONY: all test native-test benchmark test-python test-c test-cpp test-rust test-mzx package verify package-test clean
 
 all: $(MZX_LIB)
 
 test: test-python test-c test-cpp test-rust test-mzx
+
+native-test: test-c test-mzx
+
+benchmark: | $(BUILD_DIR)
+	$(CC) $(CFLAGS) $(C_INCLUDE) native/c/src/linker.c native/c/bench/matmul_bench.c -lm -o $(BUILD_DIR)/matmul-bench
+	$(BUILD_DIR)/matmul-bench
 
 test-python:
 	PYTHONPATH=python python3 -m unittest discover -s python/tests -v
@@ -27,6 +36,8 @@ test-c:
 	mkdir -p $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(C_INCLUDE) native/c/src/linker.c native/c/tests/matmul_test.c -o $(BUILD_DIR)/c-test
 	$(BUILD_DIR)/c-test
+	$(CC) $(CFLAGS) $(C_INCLUDE) native/c/src/linker.c native/c/src/tensor.c native/c/tests/tensor_test.c -lm -o $(BUILD_DIR)/tensor-test
+	$(BUILD_DIR)/tensor-test
 
 test-cpp:
 	mkdir -p $(BUILD_DIR)
@@ -41,7 +52,7 @@ test-rust:
 		echo "Skipping Rust tests: cargo is not installed"; \
 	fi
 
-$(MZX_LIB): $(MZX_SOURCES) native/c/include/linker.h sdk/include/mzx_abi.h | $(BUILD_DIR)
+$(MZX_LIB): $(MZX_SOURCES) native/c/include/linker.h native/c/include/linker_tensor.h native/mzx/tensor_api.h sdk/include/mzx_abi.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) -fPIC $(MZX_INCLUDE) -shared $(MZX_SOURCES) -lm -o $@
 
 $(BUILD_DIR):

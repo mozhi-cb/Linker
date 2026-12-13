@@ -134,8 +134,8 @@ func verifyMetadata(m Metadata) error {
 			return fmt.Errorf("duplicate export %q", e.Name)
 		}
 		seen[e.Name] = true
-		if e.Arity < 0 {
-			return fmt.Errorf("export %q has a negative arity", e.Name)
+		if e.Arity < -1 {
+			return fmt.Errorf("export %q has an invalid arity (must be -1 or nonnegative)", e.Name)
 		}
 	}
 	return nil

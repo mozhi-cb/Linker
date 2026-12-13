@@ -10,7 +10,8 @@ extern "C" {
 typedef enum linker_status {
     LINKER_OK = 0,
     LINKER_INVALID_ARGUMENT = 1,
-    LINKER_SHAPE_MISMATCH = 2
+    LINKER_SHAPE_MISMATCH = 2,
+    LINKER_OUT_OF_MEMORY = 3
 } linker_status;
 
 /* Row-major float32 matrix multiply: out[rows, cols] = a[rows, inner] * b[inner, cols]. */
