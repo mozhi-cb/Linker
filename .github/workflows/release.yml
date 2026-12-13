@@ -4,6 +4,7 @@ on:
   push:
     tags:
       - "v*.*.*"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -45,15 +46,19 @@ jobs:
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
       - name: Confirm release tag matches package version
         env:
+          EVENT_NAME: ${{ github.event_name }}
           TAG: ${{ github.ref_name }}
         run: |
           python3 - <<'PY'
           import os, tomllib
           version = tomllib.load(open("mozhi.toml", "rb"))["package"]["version"]
-          tag = os.environ["TAG"]
-          if tag != f"v{version}":
-              raise SystemExit(f"release tag {tag!r} does not match package version {version!r}")
-          print(f"release version: {version}")
+          if os.environ["EVENT_NAME"] == "push":
+              tag = os.environ["TAG"]
+              if tag != f"v{version}":
+                  raise SystemExit(f"release tag {tag!r} does not match package version {version!r}")
+              print(f"release version: {version}")
+          else:
+              print(f"manual build only: version {version}; no release will be published")
           PY
       - name: Test all available language surfaces
         run: make test TRIPLE=${{ steps.platform.outputs.triple }}
@@ -98,6 +103,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
