@@ -33,8 +33,12 @@ linker.optimizer_sgd_step(hidden_weight, 0.05)
 
 See the complete, memory-cleaning training loop in [`examples/neural_math.mz`](../examples/neural_math.mz). Parameters are initialized explicitly because the current API does not include random initialization or a high-level layer constructor. The example frees per-step intermediate handles so the eager graph does not grow across epochs.
 
+## Next: a real-data classification example
+
+For a less synthetic training task, see the [Iris classifier walkthrough](iris-classifier.md) and [`examples/iris_classifier.mz`](../examples/iris_classifier.mz). It trains a 4 → 8 → 3 classifier on 120 measured flower examples and evaluates 30 held-out rows with cross-entropy. Both examples use the same existing low-level MZX tensor API.
+
 ## Current limits
 
-This is a small float32 CPU example using the current eager tensor API. It is not a general neural-network framework: there is no model/Sequential API, automatic batching or data loader, initializer library, Adam optimizer, checkpointing, GPU support, or image pipeline. The example trains on a tiny synthetic addition dataset only.
+This is a small float32 CPU example using the current eager tensor API. It is not a general neural-network framework: there is no model/Sequential API, automatic batching or data loader, initializer library, Adam optimizer, checkpointing, GPU support, or image pipeline. This addition example uses a tiny synthetic dataset; the Iris example demonstrates a small embedded real-data tabular task, not production training.
 
 Image and icon classification are future work, not current support. Linker would first need documented image decoding and tensor layout rules, image operators (for example convolution), and tests using real labeled image samples before any vision capability is claimed.

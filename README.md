@@ -45,17 +45,20 @@ echo(linker.tensor_data(weight))
 linker.tensor_free_all()
 ```
 
-A complete MZ training example composes an input batch, a ReLU hidden layer,
-and a linear output layer to fit addition using native backpropagation and
-SGD. After installing v0.4.0, run it from the repository checkout:
+Two MZ training examples compose native input, hidden, and output layers with
+backpropagation and SGD. The addition tutorial uses synthetic data; the Iris
+classifier trains on a real labeled tabular dataset and evaluates a held-out
+split. After installing v0.4.0, run either from the repository checkout:
 
 ```sh
 mz examples/neural_math.mz
+mz examples/iris_classifier.mz
 ```
 
-The full walkthrough and its limitations are in
-[`docs/neural-math.md`](docs/neural-math.md). Image and icon recognition are
-future work; no image pipeline is currently implemented.
+See [`docs/neural-math.md`](docs/neural-math.md) and
+[`docs/iris-classifier.md`](docs/iris-classifier.md) for walkthroughs and
+limitations. Image and icon recognition remain future work; no image pipeline
+is currently implemented.
 
 The import name is `linker` (`[mzx].module`), and the package identity is
 `linker` (`[package].name`). Releases install the verified MZX container,

@@ -37,7 +37,7 @@ linker.tensor_free_all()
 
 Tensor handles own native allocations and do not have a Mozhi GC finalizer under ABI v1. Call `tensor_free(handle)` when an individual handle is no longer needed, or `tensor_free_all()` when the session's tensors are finished. Module shutdown releases any remaining registered handles.
 
-For a complete input-hidden-output example that trains on `x1 + x2`, see [Build a small neural network with Linker](neural-math.md) and run `mz examples/neural_math.mz` from the repository checkout.
+For a first input-hidden-output example, see [Build a small neural network with Linker](neural-math.md) (`mz examples/neural_math.mz`). For a classifier trained on real labeled tabular data with a held-out evaluation split, see [Train a classifier on the Iris dataset](iris-classifier.md) (`mz examples/iris_classifier.mz`). Both use only the installed native MZX API; image data remains unsupported.
 
 ## Build and test from source
 

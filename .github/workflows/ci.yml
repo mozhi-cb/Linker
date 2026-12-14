@@ -74,7 +74,7 @@ jobs:
           ln -s mozhi "$install_dir/mz"
           echo "$install_dir" >> "$GITHUB_PATH"
           "$install_dir/mz" --version
-      - name: Upgrade package and run legacy, native, and neural-math MZ tests
+      - name: Upgrade package and run legacy, native, neural-math, and Iris MZ tests
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -84,12 +84,14 @@ jobs:
           cp "$GITHUB_WORKSPACE/tests/mz.test.mz" "$fixture/legacy.mz"
           cp "$GITHUB_WORKSPACE/tests/mz.native.test.mz" "$fixture/native.mz"
           cp "$GITHUB_WORKSPACE/examples/neural_math.mz" "$fixture/neural_math.mz"
+          cp "$GITHUB_WORKSPACE/examples/iris_classifier.mz" "$fixture/iris_classifier.mz"
           cd "$fixture"
           mz i github:mozhi-cb/Linker@v0.3.0
           mz i github:mozhi-cb/Linker@v0.4.0 --force
           mz legacy.mz
           mz native.mz
           mz neural_math.mz
+          mz iris_classifier.mz
       - name: Check Go package writer
         working-directory: tools/mzxpkg
         run: |
