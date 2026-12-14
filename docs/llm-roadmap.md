@@ -38,7 +38,7 @@ Runtime-safe AVX2 and AArch64 NEON dispatch is implemented for matmul, with a sc
 
 ### 5. Neural network — partial
 
-The native surface has a linear operation, activations, normalization, MSE/cross-entropy, and SGD. Reusable module/Sequential ownership, Embedding, Dropout, residual modules, Adam/AdamW, training/inference orchestration, and optimizer state are not implemented.
+The native surface has a linear operation, activations, normalization, MSE/cross-entropy, and SGD. The examples include a synthetic addition fit and an Iris MLP that trains on 120 measured samples and evaluates 30 deterministic held-out samples using cross-entropy. The Iris MZ test checks a minimum held-out accuracy and lower held-out loss; this is an educational integration sample, not a benchmark or production-training claim. Reusable module/Sequential ownership, Embedding, Dropout, residual modules, Adam/AdamW, training/inference orchestration, and optimizer state are not implemented.
 
 ### 6. Transformer engine — not implemented
 
@@ -46,7 +46,7 @@ No attention, causal masking, RoPE, grouped-query attention, transformer block, 
 
 ### 7. LLM support — not implemented
 
-No tokenizer/vocabulary integration, model configuration or weight loader, quantized-weight support, GGUF loader, context manager, or token generation exists. GGUF and all untested model formats remain unsupported.
+No tokenizer/vocabulary integration, model configuration or weight loader, quantized-weight support, GGUF loader, context manager, or token generation exists. The original LINKM data-only package format has a published design draft, but no serializer or loader is implemented. GGUF and all untested model formats remain unsupported.
 
 ### Future vision and icon recognition — not implemented
 
@@ -58,7 +58,7 @@ Mozhi can import the `linker` module and call the functions listed in the [nativ
 
 ### 9. Testing and benchmarking — partial
 
-C correctness tests, MZX ABI/load tests, finite-difference checks, local ASan/UBSan runs, scalar-reference matmul comparisons, and hosted x86-64/ARM64 package tests exist. ThreadSanitizer coverage, a dedicated ARM cross-compilation matrix (in addition to native ARM hosted CI), per-operation performance comparisons, and documented repeatable multi-platform benchmark runs remain open. Do not invent benchmark results.
+C correctness tests, MZX ABI/load tests, finite-difference checks, local ASan/UBSan runs, scalar-reference matmul comparisons, hosted x86-64/ARM64 package tests, and installed-package MZ smoke tests exist. The neural-math and Iris training examples are included in that MZ acceptance path; the Iris case checks held-out classification/loss criteria. ThreadSanitizer coverage, a dedicated ARM cross-compilation matrix (in addition to native ARM hosted CI), per-operation performance comparisons, and documented repeatable multi-platform benchmark runs remain open. Do not invent benchmark results.
 
 ### 10. Release and documentation — v0.4.0 complete; later acceptance remains
 
