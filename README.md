@@ -60,6 +60,11 @@ See [`docs/neural-math.md`](docs/neural-math.md) and
 limitations. Image and icon recognition remain future work; no image pipeline
 is currently implemented.
 
+The proposed [LINKM native model package specification](docs/linkm-format.md)
+describes a data-only model package and MZX API design. It is a draft only;
+model serialization and loading are not implemented yet. The existing
+`MZXL/1` format remains the binary-only native-library container.
+
 The import name is `linker` (`[mzx].module`), and the package identity is
 `linker` (`[package].name`). Releases install the verified MZX container,
 manifest, and module metadata only; source files are excluded. The module is

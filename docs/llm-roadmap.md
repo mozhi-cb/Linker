@@ -46,7 +46,7 @@ No attention, causal masking, RoPE, grouped-query attention, transformer block, 
 
 ### 7. LLM support — not implemented
 
-No tokenizer/vocabulary integration, model configuration or weight loader, quantized-weight support, GGUF loader, context manager, or token generation exists. GGUF and all untested model formats remain unsupported.
+No tokenizer/vocabulary integration, model configuration or weight loader, quantized-weight support, GGUF loader, context manager, or token generation exists. The original LINKM data-only package format has a published design draft, but no serializer or loader is implemented. GGUF and all untested model formats remain unsupported.
 
 ### Future vision and icon recognition — not implemented
 

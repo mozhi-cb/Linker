@@ -35,6 +35,12 @@ const pages = [
     tag: 'ML TUTORIAL',
   },
   {
+    href: '/docs/linkm-format/',
+    title: 'LINKM format design',
+    text: 'Draft data-only model package layout, tensor encoding, integrity rules, and staged implementation plan.',
+    tag: 'DESIGN · NOT IMPLEMENTED',
+  },
+  {
     href: '/docs/llm-roadmap/',
     title: 'LLM roadmap',
     text: 'What exists, what does not, and the test gates before a real tiny-GPT acceptance run.',
