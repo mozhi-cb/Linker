@@ -38,6 +38,8 @@ test-c:
 	$(BUILD_DIR)/c-test
 	$(CC) $(CFLAGS) $(C_INCLUDE) native/c/src/linker.c native/c/src/tensor.c native/c/tests/tensor_test.c -lm -o $(BUILD_DIR)/tensor-test
 	$(BUILD_DIR)/tensor-test
+	$(CC) $(CFLAGS) $(C_INCLUDE) native/c/src/sha256.c native/c/src/linkm_tensor_file.c native/c/tests/linkm_tensor_file_test.c -o $(BUILD_DIR)/linkm-tensor-file-test
+	$(BUILD_DIR)/linkm-tensor-file-test
 
 test-cpp:
 	mkdir -p $(BUILD_DIR)

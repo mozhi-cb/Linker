@@ -1,6 +1,6 @@
 # LINKM native model package — format and architecture design
 
-**Status: design draft, not implemented.** No current Linker release can save or load `.linkm` model packages. The layout, constants, APIs, and test plan below are proposals for review; they must not be treated as a compatibility promise until this specification is accepted, implemented, and tested.
+**Status: staged implementation in progress.** The v1 `.lmt` in-memory tensor codec (F32/F64 payloads, bounds, and SHA-256) is implemented and unit-tested in this branch. The `.linkm` directory writer/loader, manifest and architecture parser, model handles, MZX save/load/predict API, and Iris save/reload integration are not implemented. No current Linker release can save or load a complete `.linkm` model package; this document remains the proposed format contract until all package-level acceptance gates pass.
 
 LINKM is a Linker-owned, data-only model package. It is separate from the existing `MZXL/1` binary container used to distribute native MZX libraries. LINKM does not use or claim compatibility with Safetensors, PyTorch serialization, executable model code, or another framework's package layout.
 
@@ -36,7 +36,7 @@ iris.linkm/
   extensions/            # optional, data-only future extension files
 ```
 
-The directory suffix is `.linkm`. `manifest.lm`, `architecture.lm`, `metadata/model.lm`, and `integrity/sha256.lm` are required. Tensor filenames are deterministic ordinals and are not derived from user-controlled tensor names. The manifest maps stable tensor names (for example, `hidden.weight`) to those paths.
+The directory suffix is `.linkm` (confirmed design choice). `manifest.lm`, `architecture.lm`, `metadata/model.lm`, and `integrity/sha256.lm` are required. Tensor filenames are deterministic ordinals and are not derived from user-controlled tensor names. The manifest maps stable tensor names (for example, `hidden.weight`) to those paths.
 
 The directory package is intentionally not an executable or loadable MZX module. It is not handled by `tools/mzxpkg`; that tool continues to build and verify `MZXL/1` library containers only.
 
@@ -163,7 +163,7 @@ The first `model_save(model, path)` call should refuse an existing destination r
 
 ## Runtime precision constraint discovered in the source audit
 
-The current `linker_tensor` C type and all current tensor constructors/operators store **float32 only**. LINKM's binary codec is designed to preserve both F32 and F64, but the current engine cannot execute an F64 model. F64 values must never be silently converted. Before claiming F64 inference support, Linker must add and test a double-precision tensor representation and the required operators, or explicitly reject F64 prediction while still allowing exact file-level verification/round-trip. The Iris acceptance example is F32 and can use the present native operations. This is a prerequisite decision, not an implemented capability.
+The current `linker_tensor` C type and all current tensor constructors/operators store **float32 only**. The confirmed v1 target is exact F32/F64 file storage and round-trip, without silent conversion; the current engine cannot execute an F64 model. `model_load` may preserve an F64 model as an opaque typed model, but `model_predict` must return an explicit unsupported-dtype error for F64 until Linker adds and tests a double-precision tensor representation and required operators. The Iris acceptance example is F32 and can use the present native operations. F64 round-trip does not imply F64 training or inference.
 
 ## Implementation sequence and acceptance gates
 
@@ -172,5 +172,5 @@ The current `linker_tensor` C type and all current tensor constructors/operators
 3. **Implement package manifest/architecture and integrity I/O.** Add valid-package fixtures plus truncation, bad magic/version, invalid dtype/rank/shape/name, wrong hash, traversal, symlink, extra-file, duplicate-name and overflow rejection tests. Verify safe atomic save and no partial destination on failure.
 4. **Add additive opaque model MZX exports.** Test descriptor/arity, handle ownership, lifecycle, unknown operators, shape/type mismatch, save/load parity and corrupted-package errors without changing MZX ABI v1 or legacy exports.
 5. **Integrate the Iris network.** Save trained F32 parameters; load a fresh model; compare every named parameter exactly; compare all predictions exactly on the same host; verify held-out accuracy before and after; assert no handle leaks.
-6. **Resolve and gate F64 execution.** File-format round-trip must preserve F64 exactly. If prediction is included in the first implementation, add the typed C tensor and necessary F64 forward operators first; otherwise document the explicit unsupported prediction error and do not claim full F64 inference.
+6. **Complete the agreed F64 storage scope.** F64 serialization, integrity verification, load/save, and byte-exact round-trip are required in v1. `model_predict` must reject F64 explicitly until the separate double-precision tensor/operator work is complete; do not claim F64 training or inference.
 7. Run `make test`, sanitizers where available, MZX package tests, documentation build, and hosted native/package/MZ tests on x86-64 and ARM64. Keep `MZXL/1` binary-only distribution and its SHA-256 release checks unchanged. Update this document from design to implemented specification only after every applicable test gate passes.
