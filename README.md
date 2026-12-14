@@ -1,3 +1,8 @@
+
+<div align="center">
+  <img src="linker.png">
+</div>
+
 # Linker
 
 Linker provides native float32 tensor, neural-network, and reverse-mode autograd operations through its MZX ABI v1 module. See [the native backend guide](docs/native-backend.md) for the C/MZX APIs, build requirements, CPU dispatch, limits, and benchmark procedure. The Python package remains optional and is not used to execute native tensors or models.
