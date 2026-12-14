@@ -10,28 +10,28 @@ Linker is a small CPU-first neural library for Mozhi (".mz") with a Python train
 
 It is an early prototype, not a PyTorch or TensorFlow replacement: it has no GPU backend, data loaders, serialization, or production-scale tensor kernels.
 
-Mozhi binary package
+## Mozhi binary package
 
 The MZX module preserves the original "version()", scalar "relu(number)", "squared_error(prediction, target)", and "matmul(left, right)" functions.
 
 It adds:
 
-- Owned native float32 tensors
-- Broadcasting and matrix operations
-- Activations and losses
-- Reverse-mode autograd
-- Linear layers and SGD
+> Owned native float32 tensors
+> Broadcasting and matrix operations
+> Activations and losses
+> Reverse-mode autograd
+> Linear layers and SGD
 
 The native implementation executes in C through MZX ABI v1. Python is not involved in tensor, training, or inference execution.
 
-Installation
+## Installation
 
 Use Mozhi CLI 3.15.1 or newer.
-
+```mz
 mz i github:mozhi-cb/Linker@v0.4.0
-
-Mozhi usage
-
+```
+## Mozhi usage
+```mz
 import linker
 
 echo(linker.version())
@@ -55,19 +55,19 @@ linker.optimizer_sgd_step(weight, 0.25)
 echo(linker.tensor_data(weight))
 
 linker.tensor_free_all()
-
-Training examples
+```
+### Training examples
 
 Two MZ training examples compose native input, hidden, and output layers with backpropagation and SGD.
 
 Example| Dataset
 "neural_math.mz"| Synthetic data
 "iris_classifier.mz"| Real labeled Iris dataset
-
+```shell
 mz examples/neural_math.mz
 mz examples/iris_classifier.mz
-
-Documentation:
+```
+## Documentation:
 
 - "Neural Math" (docs/neural-math.md)
 - "Iris Classifier" (docs/iris-classifier.md)
@@ -104,14 +104,14 @@ Requirements:
 - Go 1.21+ for MZX package writing
 - Python for optional Python API/tests
 - Cargo for optional Rust tests
-
+```shell
 make native-test
 make test
 make package
 make verify
 make package-test
 make benchmark
-
+```
 Command| Purpose
 "make native-test"| Native tensor and MZX ABI tests
 "make test"| Python, C, C++, MZX ABI and optional Rust tests
@@ -125,11 +125,11 @@ Automated releases
 GitHub Actions runs checks on pushes and pull requests.
 
 Push a version tag to build Linux x86-64 and ARM64 MZX containers and publish a GitHub Release.
-
+```
 git tag v0.4.0
 git push origin v0.4.0
-
-The workflow:
+```
+## The workflow:
 
 1. Checks tag against "mozhi.toml".
 2. Builds and tests both platforms.
@@ -147,8 +147,8 @@ The Python CPU implementation has no third-party runtime dependency.
 
 PYTHONPATH=python python3 python/examples/train_linear.py
 
-Training example
-
+### Training example
+```mz
 from linker import Linear, SGD, Sequential, Tensor, mse
 
 model = Sequential(Linear(1, 1, seed=7))
@@ -162,7 +162,7 @@ for _ in range(160):
     loss = mse(model(x), y)
     loss.backward()
     optimizer.step()
-
+```
 The initial Python API includes:
 
 - 2-D tensors
