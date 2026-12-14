@@ -1,36 +1,41 @@
 <div align="center">
   <img src="linker.png" alt="Linker Logo">
-</div>Linker
+</div>
+
+# Linker
 
 Linker provides native float32 tensor, neural-network, and reverse-mode autograd operations through its MZX ABI v1 module.
 
-See "the native backend guide" (docs/native-backend.md) for the C/MZX APIs, build requirements, CPU dispatch, limits, and benchmark procedure.
+See [the native backend guide](docs/native-backend.md) for the C/MZX APIs, build requirements, CPU dispatch, limits, and benchmark procedure.
 
-Linker is a small CPU-first neural library for Mozhi (".mz") with a Python training API and native C/C++/Rust matrix primitives.
+Linker is a small CPU-first neural library for Mozhi (`.mz`) with a Python training API and native C/C++/Rust matrix primitives.
 
 It is an early prototype, not a PyTorch or TensorFlow replacement: it has no GPU backend, data loaders, serialization, or production-scale tensor kernels.
 
 ## Mozhi binary package
 
-The MZX module preserves the original "version()", scalar "relu(number)", "squared_error(prediction, target)", and "matmul(left, right)" functions.
+The MZX module preserves the original `version()`, scalar `relu(number)`, `squared_error(prediction, target)`, and `matmul(left, right)` functions.
 
 It adds:
 
-> Owned native float32 tensors
-> Broadcasting and matrix operations
-> Activations and losses
-> Reverse-mode autograd
-> Linear layers and SGD
+- Owned native float32 tensors
+- Broadcasting and matrix operations
+- Activations and losses
+- Reverse-mode autograd
+- Linear layers and SGD
 
 The native implementation executes in C through MZX ABI v1. Python is not involved in tensor, training, or inference execution.
 
 ## Installation
 
 Use Mozhi CLI 3.15.1 or newer.
+
 ```mz
 mz i github:mozhi-cb/Linker@v0.4.0
 ```
+
 ## Mozhi usage
+
 ```mz
 import linker
 
@@ -56,54 +61,60 @@ echo(linker.tensor_data(weight))
 
 linker.tensor_free_all()
 ```
+
 ### Training examples
 
 Two MZ training examples compose native input, hidden, and output layers with backpropagation and SGD.
 
-Example| Dataset
-"neural_math.mz"| Synthetic data
-"iris_classifier.mz"| Real labeled Iris dataset
+| Example              | Dataset                |
+|----------------------|------------------------|
+| `neural_math.mz`     | Synthetic data         |
+| `iris_classifier.mz` | Real labeled Iris dataset |
+
 ```shell
 mz examples/neural_math.mz
 mz examples/iris_classifier.mz
 ```
-## Documentation:
 
-- "Neural Math" (docs/neural-math.md)
-- "Iris Classifier" (docs/iris-classifier.md)
-- "Native Backend" (docs/native-backend.md)
+## Documentation
+
+- [Neural Math](docs/neural-math.md)
+- [Iris Classifier](docs/iris-classifier.md)
+- [Native Backend](docs/native-backend.md)
 
 Image and icon recognition remain future work; no image pipeline is currently implemented.
 
-LINKM native model format
+## LINKM native model format
 
-The proposed "LINKM native model package specification" (docs/linkm-format.md) describes a data-only model package and MZX API design.
+The proposed [LINKM native model package specification](docs/linkm-format.md) describes a data-only model package and MZX API design.
 
-Status: Draft only. Model serialization and loading are not implemented yet.
+**Status:** Draft only. Model serialization and loading are not implemented yet.
 
-The existing "MZXL/1" format remains the binary-only native-library container.
+The existing `MZXL/1` format remains the binary-only native-library container.
 
-Package identity
+## Package identity
 
-Property| Value
-Import name| "linker"
-Module identity| "[mzx].module"
-Package identity| "linker"
-Package name| "[package].name"
-ABI| MZX ABI v1
+| Property         | Value              |
+|------------------|--------------------|
+| Import name      | `linker`           |
+| Module identity  | `[mzx].module`     |
+| Package identity | `linker`           |
+| Package name     | `[package].name`   |
+| ABI              | MZX ABI v1         |
 
 Releases install the verified MZX container, manifest, and module metadata only. Source files are excluded.
 
-The module is native code and therefore runs with the privileges of the "mz" process. Only install packages from sources you trust.
+The module is native code and therefore runs with the privileges of the `mz` process. Only install packages from sources you trust.
 
-Building and testing
+## Building and testing
 
-Requirements:
+**Requirements:**
 
 - C compiler and POSIX dynamic loading support
 - Go 1.21+ for MZX package writing
 - Python for optional Python API/tests
 - Cargo for optional Rust tests
+
 ```shell
 make native-test
 make test
@@ -112,26 +123,30 @@ make verify
 make package-test
 make benchmark
 ```
-Command| Purpose
-"make native-test"| Native tensor and MZX ABI tests
-"make test"| Python, C, C++, MZX ABI and optional Rust tests
-"make package"| Build platform MZX container
-"make verify"| Verify and inspect container
-"make package-test"| Container and ABI smoke tests
-"make benchmark"| CPU matrix multiplication benchmark
 
-Automated releases
+| Command            | Purpose                                      |
+|--------------------|----------------------------------------------|
+| `make native-test` | Native tensor and MZX ABI tests              |
+| `make test`        | Python, C, C++, MZX ABI and optional Rust tests |
+| `make package`     | Build platform MZX container                 |
+| `make verify`      | Verify and inspect container                 |
+| `make package-test`| Container and ABI smoke tests                |
+| `make benchmark`   | CPU matrix multiplication benchmark          |
+
+## Automated releases
 
 GitHub Actions runs checks on pushes and pull requests.
 
 Push a version tag to build Linux x86-64 and ARM64 MZX containers and publish a GitHub Release.
-```
+
+```shell
 git tag v0.4.0
 git push origin v0.4.0
 ```
-## The workflow:
 
-1. Checks tag against "mozhi.toml".
+**The workflow:**
+
+1. Checks tag against `mozhi.toml`.
 2. Builds and tests both platforms.
 3. Verifies the container and ABI exports.
 4. Runs binary-only package smoke tests.
@@ -139,16 +154,19 @@ git push origin v0.4.0
 6. Publishes a combined release manifest.
 7. Attaches platform-specific artifacts.
 
-The x86-64 asset is also published as "linker.mzx".
+The x86-64 asset is also published as `linker.mzx`.
 
-Python quick start
+## Python quick start
 
 The Python CPU implementation has no third-party runtime dependency.
 
+```shell
 PYTHONPATH=python python3 python/examples/train_linear.py
+```
 
 ### Training example
-```mz
+
+```python
 from linker import Linear, SGD, Sequential, Tensor, mse
 
 model = Sequential(Linear(1, 1, seed=7))
@@ -163,6 +181,7 @@ for _ in range(160):
     loss.backward()
     optimizer.step()
 ```
+
 The initial Python API includes:
 
 - 2-D tensors
@@ -173,8 +192,9 @@ The initial Python API includes:
 - Linear and Sequential layers
 - SGD with eager reverse-mode autodiff
 
-Project layout
+## Project layout
 
+```
 mozhi.toml
 src/main.mz
 module/metadata.json
@@ -197,24 +217,26 @@ python/
 
 .github/
 └── workflows/
+```
 
-Project components
+## Project components
 
-Directory| Description
-"native/c/"| Float32 tensor/autograd engine and CPU kernels
-"native/cpp/"| C++ wrapper over C kernel
-"native/mzx/"| Mozhi MZX ABI adapter
-"native/rust/"| Dependency-free Rust matrix primitive
-"sdk/"| MZX ABI v1 header and helpers
-"tools/mzxpkg/"| MZXL container writer/verifier
-"python/linker/"| Python tensor/autograd and neural-network API
-".github/workflows/"| Tests and tagged-release automation
+| Directory          | Description                                      |
+|--------------------|--------------------------------------------------|
+| `native/c/`        | Float32 tensor/autograd engine and CPU kernels   |
+| `native/cpp/`      | C++ wrapper over C kernel                        |
+| `native/mzx/`      | Mozhi MZX ABI adapter                            |
+| `native/rust/`     | Dependency-free Rust matrix primitive            |
+| `sdk/`             | MZX ABI v1 header and helpers                    |
+| `tools/mzxpkg/`    | MZXL container writer/verifier                   |
+| `python/linker/`   | Python tensor/autograd and neural-network API    |
+| `.github/workflows/` | Tests and tagged-release automation            |
 
-The package structure follows the native-module conventions in "mozhi-cb/mz-http" (https://github.com/mozhi-cb/mz-http).
+The package structure follows the native-module conventions in [mozhi-cb/mz-http](https://github.com/mozhi-cb/mz-http).
 
-The local "tools/mzxpkg" writer and SDK are MIT-licensed. The rest of the repository is under Apache-2.0.
+The local `tools/mzxpkg` writer and SDK are MIT-licensed. The rest of the repository is under Apache-2.0.
 
-License
+## License
 
-- Linker: Apache-2.0
-- Vendored SDK and MZX packaging components: MIT (with their respective license notices)
+- **Linker:** Apache-2.0
+- **Vendored SDK and MZX packaging components:** MIT (with their respective license notices)
