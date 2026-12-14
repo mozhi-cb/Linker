@@ -163,6 +163,63 @@ class Tensor:
         return f"Tensor(data={self.tolist()!r}, requires_grad={self.requires_grad})"
 
 
+def _stable_softmax_rows(values, shape):
+    """Row-wise softmax over the last axis of a 2-D tensor's flat values."""
+    rows, cols = shape
+    probs = [0.0] * (rows * cols)
+    for row in range(rows):
+        base = row * cols
+        maximum = max(values[base:base + cols])
+        exps = [pow(2.718281828459045, v - maximum) for v in values[base:base + cols]]
+        total = sum(exps)
+        for col, e in enumerate(exps):
+            probs[base + col] = e / total
+    return probs
+
+
+def cross_entropy(logits: Tensor, targets: Tensor) -> Tensor:
+    """Mean cross-entropy over rows of logits against probability-row targets.
+
+    ``targets`` must have the same shape as ``logits`` with each row a
+    probability distribution (usually one-hot labels). Matches the native
+    ``linker_tensor_cross_entropy`` semantics: the loss is averaged over
+    the rows and the gradient w.r.t. each logit row is
+    ``(softmax(row) - target(row)) / rows``.
+    """
+    from math import exp, log, isfinite
+
+    if not isinstance(targets, Tensor):
+        targets = Tensor(targets)
+    if logits.shape != targets.shape or len(logits.shape) != 2:
+        raise ValueError(f"cross entropy needs equal 2-D shapes: {logits.shape} and {targets.shape}")
+    rows, cols = logits.shape
+    for row in range(rows):
+        base = row * cols
+        total = sum(targets.data[base:base + cols])
+        if abs(total - 1.0) > 1e-3:
+            raise ValueError("cross entropy target rows must sum to one")
+    probs = _stable_softmax_rows(logits.data, logits.shape)
+    loss = 0.0
+    for row in range(rows):
+        base = row * cols
+        maximum = max(logits.data[base:base + cols])
+        sum_exp = sum(exp(v - maximum) for v in logits.data[base:base + cols])
+        log_partition = maximum + log(sum_exp)
+        for col in range(cols):
+            loss += targets.data[base + col] * (log_partition - logits.data[base + col])
+    loss /= rows
+    if not isfinite(loss):
+        raise ValueError("cross entropy produced a non-finite result")
+
+    def backward():
+        if logits.requires_grad:
+            for i, (p, t) in enumerate(zip(probs, targets.data)):
+                logits.grad[i] += (p - t) / rows * out.grad[0]
+
+    out = Tensor._result([loss], (), (logits, targets), backward)
+    return out
+
+
 def mse(prediction: Tensor, target: Tensor) -> Tensor:
     """Mean-squared error, returned as a scalar Tensor."""
     if not isinstance(target, Tensor):
