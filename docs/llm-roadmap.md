@@ -48,6 +48,10 @@ No attention, causal masking, RoPE, grouped-query attention, transformer block, 
 
 No tokenizer/vocabulary integration, model configuration or weight loader, quantized-weight support, GGUF loader, context manager, or token generation exists. GGUF and all untested model formats remain unsupported.
 
+### Future vision and icon recognition — not implemented
+
+Linker currently has no image decoder, image/CHW tensor contract, resize or normalization pipeline, convolution/pooling operators, image dataset loader, or vision model. Icon classification is a possible later application after those pieces exist. Before making any image/vision claim, define image layout and color semantics, implement and test the native operators, and run an end-to-end example on real labeled images. The current synthetic addition demo is not image support.
+
 ### 8. Mozhi API — native ABI surface available; higher-level composition is open
 
 Mozhi can import the `linker` module and call the functions listed in the [native backend guide](native-backend.md). Do not assume the proposed `sequential`/layer-constructor syntax exists: only actual MZX exports are supported. Add higher-level APIs only after their native forward/backward behavior and MZ execution tests exist.

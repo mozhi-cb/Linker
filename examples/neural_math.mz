@@ -1,0 +1,82 @@
+import linker
+
+# A small 2 -> 2 -> 1 network: two input features, one ReLU hidden layer,
+# and one linear output. It learns x1 + x2 from a four-row batch.
+fn evaluate_loss(features, hidden_weight, hidden_bias, output_weight, output_bias, targets) {
+    let hidden_pre = linker.tensor_linear(features, hidden_weight, hidden_bias)
+    let hidden = linker.tensor_relu(hidden_pre)
+    let prediction = linker.tensor_linear(hidden, output_weight, output_bias)
+    let loss = linker.tensor_mse(prediction, targets)
+    let value = linker.tensor_data(loss)
+
+    linker.tensor_free(loss)
+    linker.tensor_free(prediction)
+    linker.tensor_free(hidden)
+    linker.tensor_free(hidden_pre)
+    return value
+}
+
+# Input layer: [x1, x2]. Each row is one addition example.
+let features = linker.tensor_create([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]], false)
+let targets = linker.tensor_create([[0.0], [1.0], [1.0], [2.0]], false)
+
+# Hidden layer: 2 input features -> 2 ReLU units.
+let hidden_weight = linker.tensor_parameter([[1.0, 0.0], [0.0, 1.0]])
+let hidden_bias = linker.tensor_parameter([[0.0, 0.0]])
+
+# Output layer: 2 hidden activations -> one predicted sum.
+let output_weight = linker.tensor_parameter([[0.5], [0.5]])
+let output_bias = linker.tensor_parameter([[0.0]])
+
+let loss_before = evaluate_loss(features, hidden_weight, hidden_bias,
+    output_weight, output_bias, targets)
+
+# Full-batch reverse-mode training using only the native MZX tensor API.
+for epoch = 0; epoch < 400; epoch += 1 {
+    linker.tensor_zero_grad(hidden_weight)
+    linker.tensor_zero_grad(hidden_bias)
+    linker.tensor_zero_grad(output_weight)
+    linker.tensor_zero_grad(output_bias)
+
+    let hidden_pre = linker.tensor_linear(features, hidden_weight, hidden_bias)
+    let hidden = linker.tensor_relu(hidden_pre)
+    let prediction = linker.tensor_linear(hidden, output_weight, output_bias)
+    let loss = linker.tensor_mse(prediction, targets)
+    linker.tensor_backward(loss)
+
+    linker.optimizer_sgd_step(hidden_weight, 0.05)
+    linker.optimizer_sgd_step(hidden_bias, 0.05)
+    linker.optimizer_sgd_step(output_weight, 0.05)
+    linker.optimizer_sgd_step(output_bias, 0.05)
+
+    linker.tensor_free(loss)
+    linker.tensor_free(prediction)
+    linker.tensor_free(hidden)
+    linker.tensor_free(hidden_pre)
+}
+
+let loss_after = evaluate_loss(features, hidden_weight, hidden_bias,
+    output_weight, output_bias, targets)
+let final_hidden_pre = linker.tensor_linear(features, hidden_weight, hidden_bias)
+let final_hidden = linker.tensor_relu(final_hidden_pre)
+let final_prediction = linker.tensor_linear(final_hidden, output_weight, output_bias)
+let sums = linker.tensor_data(final_prediction)
+
+echo("2 -> 2 ReLU -> 1 native network; target is x1 + x2")
+echo("initial MSE:")
+echo(loss_before)
+echo("final MSE:")
+echo(loss_after)
+echo("predictions:")
+echo(sums)
+
+# The example is also a regression test when run by CI with the MZ test runner.
+assert_eq(loss_after < loss_before, true, "native MLP lowers addition MSE")
+assert_eq(loss_after < 0.001, true, "native MLP fits this tiny addition batch")
+assert_eq(sums[3][0] > 1.9, true, "network predicts the sum of the final input row")
+
+linker.tensor_free(final_prediction)
+linker.tensor_free(final_hidden)
+linker.tensor_free(final_hidden_pre)
+assert_eq(linker.tensor_live_count(), 6, "only input, target, and parameters remain live")
+assert_eq(linker.tensor_free_all(), 6, "native training tensors are released")

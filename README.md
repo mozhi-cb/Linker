@@ -45,6 +45,18 @@ echo(linker.tensor_data(weight))
 linker.tensor_free_all()
 ```
 
+A complete MZ training example composes an input batch, a ReLU hidden layer,
+and a linear output layer to fit addition using native backpropagation and
+SGD. After installing v0.4.0, run it from the repository checkout:
+
+```sh
+mz examples/neural_math.mz
+```
+
+The full walkthrough and its limitations are in
+[`docs/neural-math.md`](docs/neural-math.md). Image and icon recognition are
+future work; no image pipeline is currently implemented.
+
 The import name is `linker` (`[mzx].module`), and the package identity is
 `linker` (`[package].name`). Releases install the verified MZX container,
 manifest, and module metadata only; source files are excluded. The module is

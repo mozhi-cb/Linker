@@ -23,6 +23,12 @@ const pages = [
     tag: 'ENGINE',
   },
   {
+    href: '/docs/neural-math/',
+    title: 'Neural math example',
+    text: 'Compose input, hidden, and output layers with the installed MZX tensor API.',
+    tag: 'TUTORIAL',
+  },
+  {
     href: '/docs/llm-roadmap/',
     title: 'LLM roadmap',
     text: 'What exists, what does not, and the test gates before a real tiny-GPT acceptance run.',
@@ -45,7 +51,7 @@ export default function DocsIndexPage() {
           </Link>
         ))}
       </div>
-      <div className="notice"><strong>Development release.</strong> v0.4.0 is not published. The current public release is older and does not contain these tensor exports.</div>
+      <div className="notice"><strong>Current release: v0.4.0.</strong> Native compute is CPU-only today. Transformer, LLM, and image-processing features remain roadmap work.</div>
     </div>
   );
 }
