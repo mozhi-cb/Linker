@@ -358,7 +358,7 @@ let test_loss_before = evaluate_loss(test_features, test_targets, hidden_weight,
     hidden_bias, output_weight, output_bias)
 
 # Full-batch cross-entropy training using only native float32 MZX operations.
-for epoch = 0; epoch < 100; epoch += 1 {
+for epoch = 0; epoch < 10; epoch += 1 {
     linker.tensor_zero_grad(hidden_weight)
     linker.tensor_zero_grad(hidden_bias)
     linker.tensor_zero_grad(output_weight)

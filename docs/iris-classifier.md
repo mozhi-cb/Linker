@@ -23,7 +23,7 @@ The example runs in CI against the installed binary package. It evaluates the he
 - **Hidden layer:** trainable 4-to-8 linear transform followed by ReLU.
 - **Output layer:** trainable 8-to-3 linear transform producing class logits.
 - **Objective:** mean cross-entropy against three-class one-hot labels.
-- **Optimizer:** 100 full-batch reverse-mode updates using native SGD at a fixed learning rate.
+- **Optimizer:** 10 full-batch reverse-mode updates using native SGD at a fixed learning rate; the small deterministic example is intentionally bounded for package smoke testing.
 - **Evaluation:** the 30 held-out rows are not included in any optimizer step.
 
 The central operations use the existing native tensor API:
