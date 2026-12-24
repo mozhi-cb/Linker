@@ -1,0 +1,279 @@
+import linker
+
+// Pure-Mozhi sampling for the bilingual (Tamil + English) next-codepoint
+// MLP trained by train_ta_en.mz. Loads the LINKM-style checkpoints
+// written by the trainer (out/*.mzt), temperature-samples with an inline
+// integer LCG, and decodes codepoints through the embedded vocab.
+// No Python runs during generation.
+
+let vocab = 185
+let ctx = 16
+let gen_chars = 220
+let temperature = 0.8
+let rng_state = 20261214
+
+let w1 = linker.tensor_from_file("out/w1.mzt")
+let b1 = linker.tensor_from_file("out/b1.mzt")
+let w2 = linker.tensor_from_file("out/w2.mzt")
+let b2 = linker.tensor_from_file("out/b2.mzt")
+echo("Bilingual linker LM sampling (vocab ", vocab, "codepoints, temperature ", temperature, ")")
+
+let vocab_chars = [
+    "\n", " ", "!", "\"", "#", "$",
+    "%", "&", "'", "(", ")", "*",
+    "+", ",", "-", ".", "/", "0",
+    "1", "2", "3", "4", "5", "6",
+    "7", "8", "9", ":", ";", "<",
+    "=", ">", "?", "@", "A", "B",
+    "C", "D", "E", "F", "G", "H",
+    "I", "J", "K", "L", "M", "N",
+    "O", "P", "Q", "R", "S", "T",
+    "U", "V", "W", "X", "Y", "Z",
+    "[", "\\", "]", "^", "_", "`",
+    "a", "b", "c", "d", "e", "f",
+    "g", "h", "i", "j", "k", "l",
+    "m", "n", "o", "p", "q", "r",
+    "s", "t", "u", "v", "w", "x",
+    "y", "z", "{", "|", "}", "~",
+    "£", "·", "½", "À", "Á", "É",
+    "à", "á", "â", "ä", "æ", "ç",
+    "è", "é", "ê", "ë", "í", "î",
+    "ï", "ó", "ô", "ö", "ù", "ú",
+    "ü", "ý", "œ", "ஃ", "அ", "ஆ",
+    "இ", "ஈ", "உ", "ஊ", "எ", "ஏ",
+    "ஐ", "ஒ", "ஓ", "ஔ", "க", "ங",
+    "ச", "ஜ", "ஞ", "ட", "ண", "த",
+    "ந", "ன", "ப", "ம", "ய", "ர",
+    "ற", "ல", "ள", "ழ", "வ", "ஶ",
+    "ஷ", "ஸ", "ஹ", "ா", "ி", "ீ",
+    "ு", "ூ", "ெ", "ே", "ை", "ொ",
+    "ோ", "ௌ", "்", "௦", "௧", "௨",
+    "௩", "௪", "௫", "௭", "௯", "௶",
+    "—", "‘", "’", "“", "”"
+]
+
+// ---- English seed: Once upon a time ----
+echo("")
+echo("=== English seed: Once upon a time")
+let seed_t_0 = linker.tensor_from_file("data/prompt_en_1.mzt")
+let seed_0 = linker.tensor_data(seed_t_0)
+let ids_0 = [seed_0[0], seed_0[1], seed_0[2], seed_0[3], seed_0[4], seed_0[5], seed_0[6], seed_0[7], seed_0[8], seed_0[9], seed_0[10], seed_0[11], seed_0[12], seed_0[13], seed_0[14], seed_0[15], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+let text_0 = ""
+for i = 0; i < ctx; i += 1 {
+    text_0 = text_0 + vocab_chars[int(seed_0[i])]
+}
+echo("[prompt] " + text_0)
+for g = 0; g < gen_chars; g += 1 {
+    let row_0 = linker.tensor_create([[ids_0[g + 0], ids_0[g + 1], ids_0[g + 2], ids_0[g + 3], ids_0[g + 4], ids_0[g + 5], ids_0[g + 6], ids_0[g + 7], ids_0[g + 8], ids_0[g + 9], ids_0[g + 10], ids_0[g + 11], ids_0[g + 12], ids_0[g + 13], ids_0[g + 14], ids_0[g + 15]]], false)
+    let x_0 = linker.tensor_one_hot(row_0, vocab)
+    let pre_0 = linker.tensor_linear(x_0, w1, b1)
+    let act_0 = linker.tensor_tanh(pre_0)
+    let logits_0 = linker.tensor_linear(act_0, w2, b2)
+    let lg_0 = linker.tensor_data(logits_0)[0]
+    let mx_0 = lg_0[0]
+    for i = 1; i < vocab; i += 1 {
+        if lg_0[i] > mx_0 {
+            mx_0 = lg_0[i]
+        }
+    }
+    rng_state = (rng_state * 69069 + 1) % 2147483648
+    let r_0 = rng_state * 1.0 / 2147483648.0
+    let total_0 = 0.0
+    for i = 0; i < vocab; i += 1 {
+        total_0 = total_0 + pow(2.718281828459045, (lg_0[i] - mx_0) / temperature)
+    }
+    let threshold_0 = r_0 * total_0
+    let cum_0 = 0.0
+    let picked_0 = -1
+    for i = 0; i < vocab; i += 1 {
+        cum_0 = cum_0 + pow(2.718281828459045, (lg_0[i] - mx_0) / temperature)
+        if picked_0 < 0 {
+            if cum_0 >= threshold_0 {
+                picked_0 = i
+            }
+        }
+    }
+    if picked_0 < 0 {
+        picked_0 = vocab - 1
+    }
+    ids_0[g + ctx] = picked_0 * 1.0
+    text_0 = text_0 + vocab_chars[picked_0]
+    linker.tensor_free(logits_0)
+    linker.tensor_free(act_0)
+    linker.tensor_free(pre_0)
+    linker.tensor_free(x_0)
+    linker.tensor_free(row_0)
+}
+echo("[sample] " + text_0)
+linker.tensor_free(seed_t_0)
+
+// ---- English seed: The king said to ----
+echo("")
+echo("=== English seed: The king said to")
+let seed_t_1 = linker.tensor_from_file("data/prompt_en_2.mzt")
+let seed_1 = linker.tensor_data(seed_t_1)
+let ids_1 = [seed_1[0], seed_1[1], seed_1[2], seed_1[3], seed_1[4], seed_1[5], seed_1[6], seed_1[7], seed_1[8], seed_1[9], seed_1[10], seed_1[11], seed_1[12], seed_1[13], seed_1[14], seed_1[15], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+let text_1 = ""
+for i = 0; i < ctx; i += 1 {
+    text_1 = text_1 + vocab_chars[int(seed_1[i])]
+}
+echo("[prompt] " + text_1)
+for g = 0; g < gen_chars; g += 1 {
+    let row_1 = linker.tensor_create([[ids_1[g + 0], ids_1[g + 1], ids_1[g + 2], ids_1[g + 3], ids_1[g + 4], ids_1[g + 5], ids_1[g + 6], ids_1[g + 7], ids_1[g + 8], ids_1[g + 9], ids_1[g + 10], ids_1[g + 11], ids_1[g + 12], ids_1[g + 13], ids_1[g + 14], ids_1[g + 15]]], false)
+    let x_1 = linker.tensor_one_hot(row_1, vocab)
+    let pre_1 = linker.tensor_linear(x_1, w1, b1)
+    let act_1 = linker.tensor_tanh(pre_1)
+    let logits_1 = linker.tensor_linear(act_1, w2, b2)
+    let lg_1 = linker.tensor_data(logits_1)[0]
+    let mx_1 = lg_1[0]
+    for i = 1; i < vocab; i += 1 {
+        if lg_1[i] > mx_1 {
+            mx_1 = lg_1[i]
+        }
+    }
+    rng_state = (rng_state * 69069 + 1) % 2147483648
+    let r_1 = rng_state * 1.0 / 2147483648.0
+    let total_1 = 0.0
+    for i = 0; i < vocab; i += 1 {
+        total_1 = total_1 + pow(2.718281828459045, (lg_1[i] - mx_1) / temperature)
+    }
+    let threshold_1 = r_1 * total_1
+    let cum_1 = 0.0
+    let picked_1 = -1
+    for i = 0; i < vocab; i += 1 {
+        cum_1 = cum_1 + pow(2.718281828459045, (lg_1[i] - mx_1) / temperature)
+        if picked_1 < 0 {
+            if cum_1 >= threshold_1 {
+                picked_1 = i
+            }
+        }
+    }
+    if picked_1 < 0 {
+        picked_1 = vocab - 1
+    }
+    ids_1[g + ctx] = picked_1 * 1.0
+    text_1 = text_1 + vocab_chars[picked_1]
+    linker.tensor_free(logits_1)
+    linker.tensor_free(act_1)
+    linker.tensor_free(pre_1)
+    linker.tensor_free(x_1)
+    linker.tensor_free(row_1)
+}
+echo("[sample] " + text_1)
+linker.tensor_free(seed_t_1)
+
+// ---- Tamil seed: Tamil language ----
+echo("")
+echo("=== Tamil seed: Tamil language")
+let seed_t_2 = linker.tensor_from_file("data/prompt_ta_1.mzt")
+let seed_2 = linker.tensor_data(seed_t_2)
+let ids_2 = [seed_2[0], seed_2[1], seed_2[2], seed_2[3], seed_2[4], seed_2[5], seed_2[6], seed_2[7], seed_2[8], seed_2[9], seed_2[10], seed_2[11], seed_2[12], seed_2[13], seed_2[14], seed_2[15], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+let text_2 = ""
+for i = 0; i < ctx; i += 1 {
+    text_2 = text_2 + vocab_chars[int(seed_2[i])]
+}
+echo("[prompt] " + text_2)
+for g = 0; g < gen_chars; g += 1 {
+    let row_2 = linker.tensor_create([[ids_2[g + 0], ids_2[g + 1], ids_2[g + 2], ids_2[g + 3], ids_2[g + 4], ids_2[g + 5], ids_2[g + 6], ids_2[g + 7], ids_2[g + 8], ids_2[g + 9], ids_2[g + 10], ids_2[g + 11], ids_2[g + 12], ids_2[g + 13], ids_2[g + 14], ids_2[g + 15]]], false)
+    let x_2 = linker.tensor_one_hot(row_2, vocab)
+    let pre_2 = linker.tensor_linear(x_2, w1, b1)
+    let act_2 = linker.tensor_tanh(pre_2)
+    let logits_2 = linker.tensor_linear(act_2, w2, b2)
+    let lg_2 = linker.tensor_data(logits_2)[0]
+    let mx_2 = lg_2[0]
+    for i = 1; i < vocab; i += 1 {
+        if lg_2[i] > mx_2 {
+            mx_2 = lg_2[i]
+        }
+    }
+    rng_state = (rng_state * 69069 + 1) % 2147483648
+    let r_2 = rng_state * 1.0 / 2147483648.0
+    let total_2 = 0.0
+    for i = 0; i < vocab; i += 1 {
+        total_2 = total_2 + pow(2.718281828459045, (lg_2[i] - mx_2) / temperature)
+    }
+    let threshold_2 = r_2 * total_2
+    let cum_2 = 0.0
+    let picked_2 = -1
+    for i = 0; i < vocab; i += 1 {
+        cum_2 = cum_2 + pow(2.718281828459045, (lg_2[i] - mx_2) / temperature)
+        if picked_2 < 0 {
+            if cum_2 >= threshold_2 {
+                picked_2 = i
+            }
+        }
+    }
+    if picked_2 < 0 {
+        picked_2 = vocab - 1
+    }
+    ids_2[g + ctx] = picked_2 * 1.0
+    text_2 = text_2 + vocab_chars[picked_2]
+    linker.tensor_free(logits_2)
+    linker.tensor_free(act_2)
+    linker.tensor_free(pre_2)
+    linker.tensor_free(x_2)
+    linker.tensor_free(row_2)
+}
+echo("[sample] " + text_2)
+linker.tensor_free(seed_t_2)
+
+// ---- Tamil seed: In a village ----
+echo("")
+echo("=== Tamil seed: In a village")
+let seed_t_3 = linker.tensor_from_file("data/prompt_ta_2.mzt")
+let seed_3 = linker.tensor_data(seed_t_3)
+let ids_3 = [seed_3[0], seed_3[1], seed_3[2], seed_3[3], seed_3[4], seed_3[5], seed_3[6], seed_3[7], seed_3[8], seed_3[9], seed_3[10], seed_3[11], seed_3[12], seed_3[13], seed_3[14], seed_3[15], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+let text_3 = ""
+for i = 0; i < ctx; i += 1 {
+    text_3 = text_3 + vocab_chars[int(seed_3[i])]
+}
+echo("[prompt] " + text_3)
+for g = 0; g < gen_chars; g += 1 {
+    let row_3 = linker.tensor_create([[ids_3[g + 0], ids_3[g + 1], ids_3[g + 2], ids_3[g + 3], ids_3[g + 4], ids_3[g + 5], ids_3[g + 6], ids_3[g + 7], ids_3[g + 8], ids_3[g + 9], ids_3[g + 10], ids_3[g + 11], ids_3[g + 12], ids_3[g + 13], ids_3[g + 14], ids_3[g + 15]]], false)
+    let x_3 = linker.tensor_one_hot(row_3, vocab)
+    let pre_3 = linker.tensor_linear(x_3, w1, b1)
+    let act_3 = linker.tensor_tanh(pre_3)
+    let logits_3 = linker.tensor_linear(act_3, w2, b2)
+    let lg_3 = linker.tensor_data(logits_3)[0]
+    let mx_3 = lg_3[0]
+    for i = 1; i < vocab; i += 1 {
+        if lg_3[i] > mx_3 {
+            mx_3 = lg_3[i]
+        }
+    }
+    rng_state = (rng_state * 69069 + 1) % 2147483648
+    let r_3 = rng_state * 1.0 / 2147483648.0
+    let total_3 = 0.0
+    for i = 0; i < vocab; i += 1 {
+        total_3 = total_3 + pow(2.718281828459045, (lg_3[i] - mx_3) / temperature)
+    }
+    let threshold_3 = r_3 * total_3
+    let cum_3 = 0.0
+    let picked_3 = -1
+    for i = 0; i < vocab; i += 1 {
+        cum_3 = cum_3 + pow(2.718281828459045, (lg_3[i] - mx_3) / temperature)
+        if picked_3 < 0 {
+            if cum_3 >= threshold_3 {
+                picked_3 = i
+            }
+        }
+    }
+    if picked_3 < 0 {
+        picked_3 = vocab - 1
+    }
+    ids_3[g + ctx] = picked_3 * 1.0
+    text_3 = text_3 + vocab_chars[picked_3]
+    linker.tensor_free(logits_3)
+    linker.tensor_free(act_3)
+    linker.tensor_free(pre_3)
+    linker.tensor_free(x_3)
+    linker.tensor_free(row_3)
+}
+echo("[sample] " + text_3)
+linker.tensor_free(seed_t_3)
+
+
+assert_eq(linker.tensor_live_count(), 4, "sampling leaves only the four parameter tensors")
+linker.tensor_free_all()
+echo("")
+echo("sampling complete")
