@@ -166,6 +166,46 @@
     {
       "name": "optimizer_sgd_step",
       "arity": 2
+    },
+    {
+      "name": "tensor_transpose",
+      "arity": 1
+    },
+    {
+      "name": "tensor_sum",
+      "arity": 1
+    },
+    {
+      "name": "tensor_one_hot",
+      "arity": 2
+    },
+    {
+      "name": "tensor_argmax",
+      "arity": 1
+    },
+    {
+      "name": "tensor_from_file",
+      "arity": 1
+    },
+    {
+      "name": "tensor_to_file",
+      "arity": 2
+    },
+    {
+      "name": "tensor_mark_parameter",
+      "arity": 1
+    },
+    {
+      "name": "tensor_clip_grad_norm",
+      "arity": 2
+    },
+    {
+      "name": "optimizer_adam_step",
+      "arity": 2
+    },
+    {
+      "name": "optimizer_adamw_step",
+      "arity": 3
     }
   ]
 }

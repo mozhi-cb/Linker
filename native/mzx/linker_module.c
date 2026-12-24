@@ -258,6 +258,16 @@ static const mz_export exports[] = {
     {"tensor_backward", 1, linker_mzx_tensor_backward},
     {"tensor_zero_grad", 1, linker_mzx_tensor_zero_grad},
     {"optimizer_sgd_step", 2, linker_mzx_tensor_sgd_step},
+    {"tensor_transpose", 1, linker_mzx_tensor_transpose},
+    {"tensor_sum", 1, linker_mzx_tensor_sum},
+    {"tensor_one_hot", 2, linker_mzx_tensor_one_hot},
+    {"tensor_argmax", 1, linker_mzx_tensor_argmax},
+    {"tensor_from_file", 1, linker_mzx_tensor_from_file},
+    {"tensor_to_file", 2, linker_mzx_tensor_to_file},
+    {"tensor_mark_parameter", 1, linker_mzx_tensor_mark_parameter},
+    {"tensor_clip_grad_norm", 2, linker_mzx_tensor_clip_grad_norm},
+    {"optimizer_adam_step", 2, linker_mzx_tensor_adam_step},
+    {"optimizer_adamw_step", 3, linker_mzx_tensor_adamw_step},
 };
 
 const mz_module_desc *mz_module_init(void) {

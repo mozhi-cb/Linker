@@ -370,6 +370,225 @@ int main(void) {
     linker_tensor_release(feature_tensor);
     linker_tensor_release(row_tensor);
 
+    /* ---- Phase 1 extensions: transpose, sum, one_hot, argmax, clip, Adam, MZT IO ---- */
+    const size_t wide_shape[] = {2, 3};
+    const float wide_values[] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f};
+    linker_tensor *wide = tensor(wide_values, 2, wide_shape, 1, 0);
+    CHECK(wide != NULL, "create rank-2 tensor for transpose tests");
+    linker_tensor *flipped = wide ? linker_tensor_transpose(wide, error, sizeof(error)) : NULL;
+    CHECK(flipped && linker_tensor_dim(flipped, 0) == 3 && linker_tensor_dim(flipped, 1) == 2 &&
+          NEAR(linker_tensor_data(flipped)[0], 1.0f, 1e-6f) &&
+          NEAR(linker_tensor_data(flipped)[1], 4.0f, 1e-6f) &&
+          NEAR(linker_tensor_data(flipped)[5], 6.0f, 1e-6f),
+          "transpose swaps the rank-2 shape and values");
+    linker_tensor *flipped_sum = flipped ? linker_tensor_sum(flipped, error, sizeof(error)) : NULL;
+    CHECK(flipped_sum && linker_tensor_rank(flipped_sum) == 0 &&
+          NEAR(linker_tensor_data(flipped_sum)[0], 21.0f, 1e-6f),
+          "sum reduces a tensor to a scalar");
+    CHECK(linker_tensor_zero_grad(wide, error, sizeof(error)) == LINKER_TENSOR_OK,
+          "clear gradients before transpose/sum backward");
+    CHECK(flipped_sum && linker_tensor_backward(flipped_sum, error, sizeof(error)) == LINKER_TENSOR_OK,
+          "transpose+sum backward succeeds");
+    CHECK(wide && linker_tensor_grad(wide) &&
+          NEAR(linker_tensor_grad(wide)[0], 1.0f, 1e-6f) &&
+          NEAR(linker_tensor_grad(wide)[5], 1.0f, 1e-6f),
+          "sum backward broadcasts the scalar gradient");
+    linker_tensor_release(flipped_sum);
+    linker_tensor_release(flipped);
+    linker_tensor_release(wide);
+
+    /* rank > 2 linear keeps axis 0 as the batch and flattens the rest. */
+    const size_t oh_shape[] = {2, 2, 2};
+    const float oh_values[] = {1.0f, 0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 0.0f, 1.0f};
+    linker_tensor *oh_input = tensor(oh_values, 3, oh_shape, 1, 0);
+    const size_t fold_w_shape[] = {4, 1};
+    const float fold_w_values[] = {10.0f, 100.0f, 10.0f, 100.0f};
+    linker_tensor *fold_w = tensor(fold_w_values, 2, fold_w_shape, 1, 1);
+    linker_tensor *fold_out = (oh_input && fold_w) ?
+        linker_tensor_linear(oh_input, fold_w, NULL, error, sizeof(error)) : NULL;
+    CHECK(fold_out && linker_tensor_rank(fold_out) == 2 &&
+          linker_tensor_dim(fold_out, 0) == 2 && linker_tensor_dim(fold_out, 1) == 1 &&
+          NEAR(linker_tensor_data(fold_out)[0], 110.0f, 1e-6f) &&
+          NEAR(linker_tensor_data(fold_out)[1], 110.0f, 1e-6f),
+          "linear flattens non-batch axes into the feature row");
+    linker_tensor *fold_loss = fold_out ? linker_tensor_sum(fold_out, error, sizeof(error)) : NULL;
+    CHECK(fold_loss &&
+          linker_tensor_zero_grad(oh_input, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          linker_tensor_zero_grad(fold_w, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          linker_tensor_backward(fold_loss, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          NEAR(linker_tensor_grad(oh_input)[0], 10.0f, 1e-6f) &&
+          NEAR(linker_tensor_grad(oh_input)[1], 100.0f, 1e-6f) &&
+          NEAR(linker_tensor_grad(fold_w)[0], 2.0f, 1e-6f) &&
+          NEAR(linker_tensor_grad(fold_w)[1], 0.0f, 1e-6f),
+          "folded linear backward routes gradients through the reshape");
+    linker_tensor_release(fold_loss);
+    linker_tensor_release(fold_out);
+    linker_tensor_release(fold_w);
+    linker_tensor_release(oh_input);
+
+    /* cross-entropy folds both operands to [groups, classes]. */
+    const size_t ce_shape[] = {2, 1, 2};
+    const float ce_logits_values[] = {2.0f, 0.0f, 0.0f, 2.0f};
+    linker_tensor *ce_logits = tensor(ce_logits_values, 3, ce_shape, 1, 0);
+    const float ce_target_values[] = {1.0f, 0.0f, 0.0f, 1.0f};
+    linker_tensor *ce_targets = tensor(ce_target_values, 3, ce_shape, 0, 0);
+    linker_tensor *ce_loss = (ce_logits && ce_targets) ?
+        linker_tensor_cross_entropy(ce_logits, ce_targets, error, sizeof(error)) : NULL;
+    CHECK(ce_loss && linker_tensor_rank(ce_loss) == 0 && linker_tensor_data(ce_loss)[0] < 0.13f,
+          "cross entropy folds rank-3 logits and targets");
+    linker_tensor_release(ce_loss);
+    linker_tensor_release(ce_targets);
+    linker_tensor_release(ce_logits);
+
+    const size_t ids_shape[] = {3};
+    const float ids_values[] = {2.0f, 0.0f, 1.0f};
+    linker_tensor *ids = tensor(ids_values, 1, ids_shape, 0, 0);
+    linker_tensor *one_hot = ids ? linker_tensor_one_hot(ids, 3, error, sizeof(error)) : NULL;
+    CHECK(one_hot && linker_tensor_dim(one_hot, 0) == 3 && linker_tensor_dim(one_hot, 1) == 3 &&
+          NEAR(linker_tensor_data(one_hot)[2], 1.0f, 1e-6f) &&
+          NEAR(linker_tensor_data(one_hot)[3], 1.0f, 1e-6f) &&
+          NEAR(linker_tensor_data(one_hot)[7], 1.0f, 1e-6f) &&
+          NEAR(linker_tensor_data(one_hot)[0], 0.0f, 1e-6f) &&
+          NEAR(linker_tensor_data(one_hot)[5], 0.0f, 1e-6f),
+          "one_hot expands ids into unit rows");
+    const float bad_ids_values[] = {3.0f};
+    linker_tensor *bad_ids = tensor(bad_ids_values, 1, ids_shape, 0, 0);
+    linker_tensor *bad_one_hot = bad_ids ? linker_tensor_one_hot(bad_ids, 3, error, sizeof(error)) : NULL;
+    CHECK(!bad_one_hot, "one_hot rejects out-of-range ids");
+    linker_tensor_release(bad_one_hot);
+    linker_tensor_release(bad_ids);
+    linker_tensor_release(one_hot);
+    linker_tensor_release(ids);
+
+    const float logits_values[] = {1.0f, 7.0f, 3.0f, 9.0f, 2.0f, 2.0f};
+    linker_tensor *logits_row = tensor(logits_values, 2, wide_shape, 0, 0);
+    linker_tensor *picked = logits_row ? linker_tensor_argmax(logits_row, error, sizeof(error)) : NULL;
+    CHECK(picked && linker_tensor_rank(picked) == 2 &&
+          linker_tensor_dim(picked, 0) == 2 && linker_tensor_dim(picked, 1) == 1 &&
+          NEAR(linker_tensor_data(picked)[0], 1.0f, 1e-6f) &&
+          NEAR(linker_tensor_data(picked)[1], 0.0f, 1e-6f),
+          "argmax returns first-max indices per row");
+    const float scalar_values[] = {5.0f};
+    linker_tensor *scalar = tensor(scalar_values, 0, NULL, 0, 0);
+    linker_tensor *bad_argmax = scalar ? linker_tensor_argmax(scalar, error, sizeof(error)) : NULL;
+    CHECK(!bad_argmax, "argmax rejects scalar tensors");
+    linker_tensor_release(bad_argmax);
+    linker_tensor_release(scalar);
+    linker_tensor_release(picked);
+    linker_tensor_release(logits_row);
+
+    const size_t vec_shape[] = {2};
+    const float zero_values[] = {0.0f, 0.0f};
+    const float strong_scale_values[] = {3.0f, 4.0f};
+    const float weak_scale_values[] = {0.3f, 0.4f};
+    linker_tensor *clip_param = tensor(zero_values, 1, vec_shape, 1, 1);
+    linker_tensor *strong_scale = tensor(strong_scale_values, 1, vec_shape, 0, 0);
+    linker_tensor *weak_scale = tensor(weak_scale_values, 1, vec_shape, 0, 0);
+    CHECK(clip_param && strong_scale && weak_scale, "create clipping parameter and scales");
+    linker_tensor *clip_mul = clip_param && strong_scale ?
+        linker_tensor_binary(clip_param, strong_scale, LINKER_OP_MUL, error, sizeof(error)) : NULL;
+    linker_tensor *clip_loss = clip_mul ? linker_tensor_sum(clip_mul, error, sizeof(error)) : NULL;
+    CHECK(clip_loss &&
+          linker_tensor_zero_grad(clip_param, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          linker_tensor_backward(clip_loss, error, sizeof(error)) == LINKER_TENSOR_OK,
+          "weighted-sum backward produces gradient [3, 4]");
+    CHECK(clip_param && linker_tensor_grad(clip_param) &&
+          NEAR(linker_tensor_grad(clip_param)[0], 3.0f, 1e-6f),
+          "clipping setup gradient is [3, 4]");
+    CHECK(clip_param &&
+          linker_tensor_clip_grad_norm(clip_param, 2.5f, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          NEAR(linker_tensor_grad(clip_param)[0], 1.5f, 1e-6f) &&
+          NEAR(linker_tensor_grad(clip_param)[1], 2.0f, 1e-6f),
+          "clip_grad_norm rescales gradients to the max norm");
+    linker_tensor *weak_mul = clip_param && weak_scale ?
+        linker_tensor_binary(clip_param, weak_scale, LINKER_OP_MUL, error, sizeof(error)) : NULL;
+    linker_tensor *weak_loss = weak_mul ? linker_tensor_sum(weak_mul, error, sizeof(error)) : NULL;
+    CHECK(weak_loss &&
+          linker_tensor_zero_grad(clip_param, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          linker_tensor_backward(weak_loss, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          linker_tensor_clip_grad_norm(clip_param, 2.5f, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          NEAR(linker_tensor_grad(clip_param)[0], 0.3f, 1e-6f),
+          "clip_grad_norm leaves smaller gradients untouched");
+    linker_tensor_release(weak_loss);
+    linker_tensor_release(weak_mul);
+    linker_tensor_release(clip_loss);
+    linker_tensor_release(clip_mul);
+    linker_tensor_release(weak_scale);
+    linker_tensor_release(strong_scale);
+    linker_tensor_release(clip_param);
+
+    const size_t adam_shape[] = {1};
+    const float adam_start[] = {1.0f};
+    const float half_values[] = {0.5f};
+    linker_tensor *adam_param = tensor(adam_start, 1, adam_shape, 1, 1);
+    linker_tensor *adam_scale = tensor(half_values, 1, adam_shape, 0, 0);
+    CHECK(adam_param && adam_scale, "create Adam parameter");
+    linker_tensor *adam_mul = adam_param && adam_scale ?
+        linker_tensor_binary(adam_param, adam_scale, LINKER_OP_MUL, error, sizeof(error)) : NULL;
+    linker_tensor *adam_loss = adam_mul ? linker_tensor_sum(adam_mul, error, sizeof(error)) : NULL;
+    CHECK(adam_loss &&
+          linker_tensor_zero_grad(adam_param, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          linker_tensor_backward(adam_loss, error, sizeof(error)) == LINKER_TENSOR_OK,
+          "Adam setup produces gradient 0.5");
+    CHECK(adam_param &&
+          linker_tensor_adam_step(adam_param, 0.1f, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          NEAR(linker_tensor_data(adam_param)[0], 0.9f, 1e-4f),
+          "Adam first step moves against the gradient");
+    CHECK(adam_param &&
+          linker_tensor_adam_step(adam_param, 0.1f, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          NEAR(linker_tensor_data(adam_param)[0], 0.8f, 1e-3f),
+          "Adam second step keeps the constant-gradient pace");
+    CHECK(adam_param &&
+          linker_tensor_adam_step(adam_param, -1.0f, error, sizeof(error)) == LINKER_TENSOR_INVALID_ARGUMENT,
+          "Adam rejects nonpositive learning rates");
+    linker_tensor_release(adam_loss);
+    linker_tensor_release(adam_mul);
+    linker_tensor_release(adam_scale);
+    linker_tensor_release(adam_param);
+
+    linker_tensor *adamw_param = tensor(adam_start, 1, adam_shape, 1, 1);
+    linker_tensor *adamw_scale = tensor(half_values, 1, adam_shape, 0, 0);
+    linker_tensor *adamw_mul = adamw_param && adamw_scale ?
+        linker_tensor_binary(adamw_param, adamw_scale, LINKER_OP_MUL, error, sizeof(error)) : NULL;
+    linker_tensor *adamw_loss = adamw_mul ? linker_tensor_sum(adamw_mul, error, sizeof(error)) : NULL;
+    CHECK(adamw_loss &&
+          linker_tensor_zero_grad(adamw_param, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          linker_tensor_backward(adamw_loss, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          linker_tensor_adamw_step(adamw_param, 0.1f, 0.1f, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          NEAR(linker_tensor_data(adamw_param)[0], 0.89f, 1e-3f),
+          "AdamW applies decoupled weight decay before the update");
+    linker_tensor_release(adamw_loss);
+    linker_tensor_release(adamw_mul);
+    linker_tensor_release(adamw_scale);
+    linker_tensor_release(adamw_param);
+
+    const size_t file_shape[] = {2, 2};
+    const float file_values[] = {1.5f, -2.25f, 3.125f, 4.0f};
+    linker_tensor *file_source = tensor(file_values, 2, file_shape, 0, 0);
+    const char *mzt_path = "/tmp/linker_tensor_test_roundtrip.mzt";
+    CHECK(file_source &&
+          linker_tensor_to_file(file_source, mzt_path, error, sizeof(error)) == LINKER_TENSOR_OK,
+          "tensor_to_file writes MZT/1 bytes");
+    linker_tensor *file_loaded = linker_tensor_from_file(mzt_path, error, sizeof(error));
+    CHECK(file_loaded && linker_tensor_rank(file_loaded) == 2 &&
+          linker_tensor_dim(file_loaded, 0) == 2 && linker_tensor_dim(file_loaded, 1) == 2 &&
+          NEAR(linker_tensor_data(file_loaded)[0], 1.5f, 1e-6f) &&
+          NEAR(linker_tensor_data(file_loaded)[1], -2.25f, 1e-6f) &&
+          NEAR(linker_tensor_data(file_loaded)[2], 3.125f, 1e-6f) &&
+          !linker_tensor_requires_grad(file_loaded) && !linker_tensor_is_parameter(file_loaded),
+          "tensor_from_file round-trips values bit-exactly");
+    CHECK(file_loaded &&
+          linker_tensor_mark_parameter(file_loaded, error, sizeof(error)) == LINKER_TENSOR_OK &&
+          linker_tensor_requires_grad(file_loaded) && linker_tensor_is_parameter(file_loaded) &&
+          NEAR(linker_tensor_grad(file_loaded)[0], 0.0f, 1e-6f),
+          "mark_parameter promotes a loaded tensor to a trainable parameter");
+    linker_tensor *bad_load = linker_tensor_from_file("/tmp/definitely-missing-linker-file.mzt",
+                                                      error, sizeof(error));
+    CHECK(!bad_load, "tensor_from_file rejects missing files");
+    linker_tensor_release(bad_load);
+    linker_tensor_release(file_loaded);
+    linker_tensor_release(file_source);
+
     linker_tensor_release(fit_loss);
     linker_tensor_release(target);
     linker_tensor_release(prediction);

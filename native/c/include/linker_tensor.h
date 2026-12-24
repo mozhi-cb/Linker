@@ -89,6 +89,42 @@ linker_tensor *linker_tensor_reshape(const linker_tensor *input, size_t rank,
 linker_tensor *linker_tensor_slice(const linker_tensor *input, size_t axis,
                                    size_t start, size_t stop, size_t step,
                                    char *error, size_t error_cap);
+linker_tensor *linker_tensor_transpose(const linker_tensor *input,
+                                       char *error, size_t error_cap);
+linker_tensor *linker_tensor_sum(const linker_tensor *input,
+                                 char *error, size_t error_cap);
+
+/* Discrete operations. Results are leaf tensors and never require grad. */
+linker_tensor *linker_tensor_one_hot(const linker_tensor *ids, size_t classes,
+                                     char *error, size_t error_cap);
+linker_tensor *linker_tensor_argmax(const linker_tensor *input,
+                                    char *error, size_t error_cap);
+
+/* Promote an existing tensor (for example one loaded from an MZT/1 file) to
+ * a trainable parameter, allocating its gradient buffer when needed. */
+linker_tensor_status linker_tensor_mark_parameter(linker_tensor *tensor,
+                                                  char *error, size_t error_cap);
+/* In-place global-norm gradient clipping on one tensor. */
+linker_tensor_status linker_tensor_clip_grad_norm(linker_tensor *parameter,
+                                                  float max_norm,
+                                                  char *error, size_t error_cap);
+/* Adam and AdamW (decoupled weight decay) updates with per-tensor state. */
+linker_tensor_status linker_tensor_adam_step(linker_tensor *parameter,
+                                             float learning_rate,
+                                             char *error, size_t error_cap);
+linker_tensor_status linker_tensor_adamw_step(linker_tensor *parameter,
+                                              float learning_rate,
+                                              float weight_decay,
+                                              char *error, size_t error_cap);
+
+/* MZT/1 serialization: b"MZT1" + u32 LE rank + rank x u32 LE dims + f32 LE
+ * row-major payload. Loaded tensors are leaves; mark them as parameters
+ * explicitly with linker_tensor_mark_parameter. */
+linker_tensor *linker_tensor_from_file(const char *path,
+                                       char *error, size_t error_cap);
+linker_tensor_status linker_tensor_to_file(const linker_tensor *tensor,
+                                           const char *path,
+                                           char *error, size_t error_cap);
 linker_tensor_status linker_tensor_get(const linker_tensor *tensor,
                                        const size_t *indices, size_t index_count,
                                        float *value, char *error, size_t error_cap);

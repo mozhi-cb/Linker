@@ -33,7 +33,9 @@ typedef enum tensor_node_op {
     NODE_RESHAPE,
     NODE_SLICE,
     NODE_LAYER_NORM,
-    NODE_RMS_NORM
+    NODE_RMS_NORM,
+    NODE_TRANSPOSE,
+    NODE_SUM
 } tensor_node_op;
 
 struct linker_tensor {
@@ -56,6 +58,9 @@ struct linker_tensor {
     size_t slice_start;
     size_t slice_step;
     float epsilon;
+    float *adam_m;
+    float *adam_v;
+    uint32_t adam_steps;
 };
 
 static _Atomic size_t live_tensors = 0;
@@ -175,6 +180,8 @@ void linker_tensor_release(linker_tensor *tensor) {
         linker_tensor *parents[3] = {current->left, current->right, current->third};
         free(current->data);
         free(current->grad);
+        free(current->adam_m);
+        free(current->adam_v);
         atomic_fetch_sub_explicit(&live_tensors, 1, memory_order_relaxed);
         free(current);
         for (size_t i = 0; i < 3; ++i) {
@@ -586,6 +593,41 @@ linker_tensor *linker_tensor_mse(const linker_tensor *prediction,
 linker_tensor *linker_tensor_cross_entropy(const linker_tensor *logits,
                                            const linker_tensor *targets,
                                            char *error, size_t error_cap) {
+    /* Both operands fold to [groups, classes]: only the trailing axis is the
+     * class axis, any leading axes are batch rows. */
+    if (logits && targets && (logits->rank > 2 || targets->rank > 2 ||
+                              logits->rank != targets->rank)) {
+        size_t logit_classes = logits->rank ? logits->shape[logits->rank - 1] : 0;
+        size_t target_classes = targets->rank ? targets->shape[targets->rank - 1] : 0;
+        if (logits->rank >= 2 && targets->rank >= 2 && logit_classes == target_classes) {
+            size_t logit_groups = 1, target_groups = 1;
+            for (size_t i = 0; i + 1 < logits->rank; ++i)
+                logit_groups *= logits->shape[i];
+            for (size_t i = 0; i + 1 < targets->rank; ++i)
+                target_groups *= targets->shape[i];
+            if (logit_groups != target_groups) {
+                set_error(error, error_cap, "cross entropy requires equal tensor shapes");
+                return NULL;
+            }
+            size_t folded_shape[2] = {logit_groups, logit_classes};
+            linker_tensor *folded_logits = linker_tensor_reshape(logits, 2, folded_shape,
+                                                                 error, error_cap);
+            linker_tensor *folded_targets = targets == logits ?
+                linker_tensor_retain(folded_logits) :
+                linker_tensor_reshape(targets, 2, folded_shape, error, error_cap);
+            if (!folded_logits || !folded_targets) {
+                linker_tensor_release(folded_logits);
+                linker_tensor_release(folded_targets);
+                return NULL;
+            }
+            linker_tensor *folded_loss = linker_tensor_cross_entropy(folded_logits,
+                                                                     folded_targets,
+                                                                     error, error_cap);
+            linker_tensor_release(folded_logits);
+            linker_tensor_release(folded_targets);
+            return folded_loss;
+        }
+    }
     if (!logits || !targets || logits->rank == 0 || logits->rank != targets->rank) {
         set_error(error, error_cap, "cross entropy requires equal non-scalar tensor shapes");
         return NULL;
@@ -643,8 +685,38 @@ linker_tensor *linker_tensor_linear(const linker_tensor *input,
                                     const linker_tensor *weight,
                                     const linker_tensor *bias,
                                     char *error, size_t error_cap) {
-    if (!input || !weight || input->rank != 2 || weight->rank != 2 ||
-        input->shape[1] != weight->shape[0]) {
+    if (!input || !weight || input->rank < 2 || weight->rank != 2) {
+        set_error(error, error_cap,
+                  "linear expects input [batch,in] and weight [in,out]");
+        return NULL;
+    }
+    /* Inputs of rank > 2 keep the leading axis as the batch and flatten every
+     * remaining axis into the feature row: [batch, d1,...,dn] -> [batch, in]. */
+    if (input->rank > 2) {
+        size_t features = 1;
+        for (size_t i = 1; i < input->rank; ++i) {
+            if (features > LINKER_TENSOR_MAX_ELEMENTS / input->shape[i]) {
+                set_error(error, error_cap, "linear input exceeds the maximum element count");
+                return NULL;
+            }
+            features *= input->shape[i];
+        }
+        if (features != weight->shape[0]) {
+            set_error(error, error_cap,
+                      "linear expects input [batch,in] and weight [in,out]");
+            return NULL;
+        }
+        size_t folded_shape[2] = {input->shape[0], features};
+        linker_tensor *folded = linker_tensor_reshape(input, 2, folded_shape,
+                                                      error, error_cap);
+        if (!folded)
+            return NULL;
+        linker_tensor *folded_output = linker_tensor_linear(folded, weight, bias,
+                                                            error, error_cap);
+        linker_tensor_release(folded);
+        return folded_output;
+    }
+    if (input->shape[1] != weight->shape[0]) {
         set_error(error, error_cap, "linear expects input [batch,in] and weight [in,out]");
         return NULL;
     }
@@ -712,6 +784,98 @@ linker_tensor *linker_tensor_slice(const linker_tensor *input, size_t axis,
             index += coordinate * in_strides[d];
         }
         out->data[flat] = input->data[index];
+    }
+    return out;
+}
+
+linker_tensor *linker_tensor_transpose(const linker_tensor *input,
+                                       char *error, size_t error_cap) {
+    if (!input || input->rank != 2) {
+        set_error(error, error_cap, "transpose requires a rank-2 tensor");
+        return NULL;
+    }
+    size_t shape[2] = {input->shape[1], input->shape[0]};
+    linker_tensor *out = result_tensor(2, shape, input->requires_grad, NODE_TRANSPOSE,
+                                       (linker_tensor *)input, NULL, error, error_cap);
+    if (!out)
+        return NULL;
+    for (size_t r = 0; r < out->shape[0]; ++r)
+        for (size_t c = 0; c < out->shape[1]; ++c)
+            out->data[r * out->shape[1] + c] = input->data[c * input->shape[1] + r];
+    return out;
+}
+
+linker_tensor *linker_tensor_sum(const linker_tensor *input,
+                                 char *error, size_t error_cap) {
+    if (!input) {
+        set_error(error, error_cap, "sum requires an input tensor");
+        return NULL;
+    }
+    linker_tensor *out = result_tensor(0, NULL, input->requires_grad, NODE_SUM,
+                                       (linker_tensor *)input, NULL, error, error_cap);
+    if (!out)
+        return NULL;
+    double total = 0.0;
+    for (size_t i = 0; i < input->numel; ++i)
+        total += input->data[i];
+    out->data[0] = (float)total;
+    if (!isfinite(out->data[0])) {
+        linker_tensor_release(out);
+        set_error(error, error_cap, "sum produced a non-finite result");
+        return NULL;
+    }
+    return out;
+}
+
+linker_tensor *linker_tensor_one_hot(const linker_tensor *ids, size_t classes,
+                                     char *error, size_t error_cap) {
+    if (!ids || ids->rank == 0 || ids->rank >= LINKER_TENSOR_MAX_DIMS ||
+        classes == 0 || classes > LINKER_TENSOR_MAX_ELEMENTS) {
+        set_error(error, error_cap, "one_hot requires a non-scalar id tensor and a positive class count");
+        return NULL;
+    }
+    size_t shape[LINKER_TENSOR_MAX_DIMS] = {0};
+    memcpy(shape, ids->shape, ids->rank * sizeof(*shape));
+    shape[ids->rank] = classes;
+    linker_tensor *out = tensor_alloc(ids->rank + 1, shape, 0, 0, error, error_cap);
+    if (!out)
+        return NULL;
+    for (size_t i = 0; i < ids->numel; ++i) {
+        float value = ids->data[i];
+        long long id = (long long)value;
+        if (value != (float)id || id < 0 || (size_t)id >= classes) {
+            linker_tensor_release(out);
+            set_error(error, error_cap, "one_hot ids must be integer-valued and within [0, classes)");
+            return NULL;
+        }
+        float *row = out->data + i * classes;
+        for (size_t c = 0; c < classes; ++c)
+            row[c] = 0.0f;
+        row[(size_t)id] = 1.0f;
+    }
+    return out;
+}
+
+linker_tensor *linker_tensor_argmax(const linker_tensor *input,
+                                    char *error, size_t error_cap) {
+    if (!input || input->rank == 0) {
+        set_error(error, error_cap, "argmax requires a non-scalar tensor");
+        return NULL;
+    }
+    size_t classes = input->shape[input->rank - 1];
+    size_t groups = input->numel / classes;
+    /* Like linear, leading axes fold into batch rows: output is [groups, 1]. */
+    size_t shape[2] = {groups, 1};
+    linker_tensor *out = tensor_alloc(2, shape, 0, 0, error, error_cap);
+    if (!out)
+        return NULL;
+    for (size_t g = 0; g < groups; ++g) {
+        size_t base = g * classes;
+        size_t best = 0;
+        for (size_t c = 1; c < classes; ++c)
+            if (input->data[base + c] > input->data[base + best])
+                best = c;
+        out->data[g] = (float)best;
     }
     return out;
 }
@@ -919,6 +1083,15 @@ linker_tensor_status linker_tensor_backward(linker_tensor *output,
         } else if (t->op == NODE_RESHAPE) {
             for (size_t k = 0; k < t->numel; ++k)
                 add_delta(works, graph.topo_len, a, k, delta[k]);
+        } else if (t->op == NODE_TRANSPOSE) {
+            size_t rows = a->shape[0], cols = a->shape[1];
+            for (size_t r = 0; r < cols; ++r)
+                for (size_t c = 0; c < rows; ++c)
+                    add_delta(works, graph.topo_len, a, c * cols + r,
+                              delta[r * rows + c]);
+        } else if (t->op == NODE_SUM) {
+            for (size_t k = 0; k < a->numel; ++k)
+                add_delta(works, graph.topo_len, a, k, delta[0]);
         } else if (t->op == NODE_SLICE) {
             size_t out_strides[LINKER_TENSOR_MAX_DIMS] = {0};
             size_t in_strides[LINKER_TENSOR_MAX_DIMS] = {0};
@@ -1083,5 +1256,288 @@ linker_tensor_status linker_tensor_sgd_step(linker_tensor *parameter, float lear
     }
     for (size_t i = 0; i < parameter->numel; ++i)
         parameter->data[i] -= learning_rate * parameter->grad[i];
+    return LINKER_TENSOR_OK;
+}
+
+linker_tensor_status linker_tensor_mark_parameter(linker_tensor *tensor,
+                                                  char *error, size_t error_cap) {
+    if (!tensor) {
+        set_error(error, error_cap, "mark_parameter requires a tensor");
+        return LINKER_TENSOR_INVALID_ARGUMENT;
+    }
+    if (!tensor->requires_grad) {
+        tensor->grad = (float *)calloc(tensor->numel, sizeof(*tensor->grad));
+        if (!tensor->grad) {
+            set_error(error, error_cap, "out of memory allocating tensor gradients");
+            return LINKER_TENSOR_OUT_OF_MEMORY;
+        }
+        tensor->requires_grad = 1;
+    }
+    tensor->is_parameter = 1;
+    return LINKER_TENSOR_OK;
+}
+
+linker_tensor_status linker_tensor_clip_grad_norm(linker_tensor *parameter, float max_norm,
+                                                  char *error, size_t error_cap) {
+    if (!parameter || !parameter->requires_grad || !parameter->grad) {
+        set_error(error, error_cap, "clip_grad_norm requires a differentiable tensor");
+        return LINKER_TENSOR_NOT_DIFFERENTIABLE;
+    }
+    if (!isfinite(max_norm) || max_norm < 0.0f) {
+        set_error(error, error_cap, "clip_grad_norm requires a nonnegative finite max_norm");
+        return LINKER_TENSOR_INVALID_ARGUMENT;
+    }
+    double total = 0.0;
+    for (size_t i = 0; i < parameter->numel; ++i) {
+        double gradient = parameter->grad[i];
+        total += gradient * gradient;
+    }
+    double norm = sqrt(total);
+    if (!isfinite(norm)) {
+        set_error(error, error_cap, "gradient norm is not finite");
+        return LINKER_TENSOR_NUMERIC_ERROR;
+    }
+    if (norm > (double)max_norm) {
+        float scale = (float)((double)max_norm / norm);
+        for (size_t i = 0; i < parameter->numel; ++i)
+            parameter->grad[i] *= scale;
+    }
+    return LINKER_TENSOR_OK;
+}
+
+static linker_tensor_status optimizer_adam_update(linker_tensor *parameter,
+                                                  float learning_rate,
+                                                  float weight_decay, int decoupled,
+                                                  char *error, size_t error_cap) {
+    if (!parameter || !parameter->is_parameter || !parameter->requires_grad || !parameter->grad) {
+        set_error(error, error_cap, "Adam update requires a trainable parameter tensor");
+        return LINKER_TENSOR_INVALID_ARGUMENT;
+    }
+    if (!isfinite(learning_rate) || learning_rate <= 0.0f ||
+        !isfinite(weight_decay) || weight_decay < 0.0f) {
+        set_error(error, error_cap, "Adam update requires a positive learning rate and nonnegative decay");
+        return LINKER_TENSOR_INVALID_ARGUMENT;
+    }
+    if (!parameter->adam_m || !parameter->adam_v) {
+        free(parameter->adam_m);
+        free(parameter->adam_v);
+        parameter->adam_m = (float *)calloc(parameter->numel, sizeof(*parameter->adam_m));
+        parameter->adam_v = (float *)calloc(parameter->numel, sizeof(*parameter->adam_v));
+        if (!parameter->adam_m || !parameter->adam_v) {
+            free(parameter->adam_m);
+            free(parameter->adam_v);
+            parameter->adam_m = NULL;
+            parameter->adam_v = NULL;
+            parameter->adam_steps = 0;
+            set_error(error, error_cap, "out of memory allocating Adam state");
+            return LINKER_TENSOR_OUT_OF_MEMORY;
+        }
+        parameter->adam_steps = 0;
+    }
+    if (parameter->adam_steps == UINT32_MAX) {
+        set_error(error, error_cap, "Adam step counter exhausted for this parameter");
+        return LINKER_TENSOR_NUMERIC_ERROR;
+    }
+    const double beta1 = 0.9, beta2 = 0.999, epsilon = 1e-8;
+    double t = (double)parameter->adam_steps + 1.0;
+    double bias1 = 1.0 - pow(beta1, t);
+    double bias2 = 1.0 - pow(beta2, t);
+    /* Validate every update before committing any state so a rejected step
+     * cannot leave partially updated parameters or moment buffers behind. */
+    float *next_m = (float *)malloc(parameter->numel * sizeof(*next_m));
+    float *next_v = (float *)malloc(parameter->numel * sizeof(*next_v));
+    float *next_data = (float *)malloc(parameter->numel * sizeof(*next_data));
+    if (!next_m || !next_v || !next_data) {
+        free(next_m); free(next_v); free(next_data);
+        set_error(error, error_cap, "out of memory validating the Adam update");
+        return LINKER_TENSOR_OUT_OF_MEMORY;
+    }
+    linker_tensor_status status = LINKER_TENSOR_OK;
+    const char *message = "Adam update produced a non-finite state";
+    for (size_t i = 0; i < parameter->numel && status == LINKER_TENSOR_OK; ++i) {
+        double gradient = parameter->grad[i];
+        double value = parameter->data[i];
+        if (!isfinite(gradient) || !isfinite(value)) {
+            status = LINKER_TENSOR_NUMERIC_ERROR;
+            break;
+        }
+        if (decoupled && weight_decay > 0.0f)
+            value -= (double)learning_rate * (double)weight_decay * value;
+        double m = beta1 * parameter->adam_m[i] + (1.0 - beta1) * gradient;
+        double v = beta2 * parameter->adam_v[i] + (1.0 - beta2) * gradient * gradient;
+        double mhat = m / bias1;
+        double vhat = v / bias2;
+        double updated = value - (double)learning_rate * mhat / (sqrt(vhat) + epsilon);
+        if (!isfinite(m) || !isfinite(v) || !isfinite(updated)) {
+            status = LINKER_TENSOR_NUMERIC_ERROR;
+            break;
+        }
+        next_m[i] = (float)m;
+        next_v[i] = (float)v;
+        next_data[i] = (float)updated;
+    }
+    if (status == LINKER_TENSOR_OK) {
+        memcpy(parameter->adam_m, next_m, parameter->numel * sizeof(*next_m));
+        memcpy(parameter->adam_v, next_v, parameter->numel * sizeof(*next_v));
+        memcpy(parameter->data, next_data, parameter->numel * sizeof(*next_data));
+        parameter->adam_steps += 1;
+    } else {
+        set_error(error, error_cap, message);
+    }
+    free(next_m);
+    free(next_v);
+    free(next_data);
+    return status;
+}
+
+linker_tensor_status linker_tensor_adam_step(linker_tensor *parameter, float learning_rate,
+                                             char *error, size_t error_cap) {
+    return optimizer_adam_update(parameter, learning_rate, 0.0f, 0, error, error_cap);
+}
+
+linker_tensor_status linker_tensor_adamw_step(linker_tensor *parameter, float learning_rate,
+                                              float weight_decay,
+                                              char *error, size_t error_cap) {
+    return optimizer_adam_update(parameter, learning_rate, weight_decay, 1, error, error_cap);
+}
+
+static uint32_t read_u32_le(const unsigned char *bytes) {
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+           ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static void write_u32_le(unsigned char *bytes, uint32_t value) {
+    bytes[0] = (unsigned char)(value & 0xffu);
+    bytes[1] = (unsigned char)((value >> 8) & 0xffu);
+    bytes[2] = (unsigned char)((value >> 16) & 0xffu);
+    bytes[3] = (unsigned char)((value >> 24) & 0xffu);
+}
+
+static float read_f32_le(const unsigned char *bytes) {
+    uint32_t bits = read_u32_le(bytes);
+    float value;
+    memcpy(&value, &bits, sizeof(value));
+    return value;
+}
+
+static void write_f32_le(unsigned char *bytes, float value) {
+    uint32_t bits;
+    memcpy(&bits, &value, sizeof(bits));
+    write_u32_le(bytes, bits);
+}
+
+linker_tensor *linker_tensor_from_file(const char *path,
+                                       char *error, size_t error_cap) {
+    if (!path || !path[0]) {
+        set_error(error, error_cap, "tensor_from_file requires a path");
+        return NULL;
+    }
+    FILE *file = fopen(path, "rb");
+    if (!file) {
+        set_error(error, error_cap, "tensor_from_file cannot open the file");
+        return NULL;
+    }
+    unsigned char header[8];
+    if (fread(header, 1, sizeof(header), file) != sizeof(header) ||
+        memcmp(header, "MZT1", 4) != 0) {
+        fclose(file);
+        set_error(error, error_cap, "tensor_from_file expects MZT/1 data");
+        return NULL;
+    }
+    uint32_t rank = read_u32_le(header + 4);
+    if (rank == 0 || rank > LINKER_TENSOR_MAX_DIMS) {
+        fclose(file);
+        set_error(error, error_cap, "tensor_from_file rank is out of range");
+        return NULL;
+    }
+    unsigned char dim_bytes[LINKER_TENSOR_MAX_DIMS * 4];
+    if (fread(dim_bytes, 1, rank * 4, file) != rank * 4) {
+        fclose(file);
+        set_error(error, error_cap, "tensor_from_file header is truncated");
+        return NULL;
+    }
+    size_t shape[LINKER_TENSOR_MAX_DIMS] = {0};
+    size_t numel = 1;
+    for (size_t i = 0; i < rank; ++i) {
+        uint32_t dim = read_u32_le(dim_bytes + i * 4);
+        if (dim == 0 || numel > LINKER_TENSOR_MAX_ELEMENTS / dim) {
+            fclose(file);
+            set_error(error, error_cap, "tensor_from_file shape is invalid or too large");
+            return NULL;
+        }
+        shape[i] = dim;
+        numel *= dim;
+    }
+    unsigned char *payload = (unsigned char *)malloc(numel * 4);
+    if (!payload) {
+        fclose(file);
+        set_error(error, error_cap, "out of memory reading tensor data");
+        return NULL;
+    }
+    size_t read = fread(payload, 1, numel * 4, file);
+    int trailing = read == numel * 4 && fgetc(file) != EOF;
+    fclose(file);
+    if (read != numel * 4) {
+        free(payload);
+        set_error(error, error_cap, "tensor_from_file payload is truncated");
+        return NULL;
+    }
+    if (trailing) {
+        free(payload);
+        set_error(error, error_cap, "tensor_from_file found unexpected trailing bytes");
+        return NULL;
+    }
+    float *data = (float *)malloc(numel * sizeof(*data));
+    if (!data) {
+        free(payload);
+        set_error(error, error_cap, "out of memory reading tensor data");
+        return NULL;
+    }
+    for (size_t i = 0; i < numel; ++i)
+        data[i] = read_f32_le(payload + i * 4);
+    free(payload);
+    linker_tensor *tensor = linker_tensor_new(data, rank, shape, 0, 0,
+                                              error, error_cap);
+    free(data);
+    return tensor;
+}
+
+linker_tensor_status linker_tensor_to_file(const linker_tensor *tensor, const char *path,
+                                           char *error, size_t error_cap) {
+    if (!tensor || !path || !path[0]) {
+        set_error(error, error_cap, "tensor_to_file requires a tensor and a path");
+        return LINKER_TENSOR_INVALID_ARGUMENT;
+    }
+    for (size_t i = 0; i < tensor->numel; ++i) {
+        if (!isfinite(tensor->data[i])) {
+            set_error(error, error_cap, "tensor_to_file data must contain finite float32 values");
+            return LINKER_TENSOR_NUMERIC_ERROR;
+        }
+    }
+    FILE *file = fopen(path, "wb");
+    if (!file) {
+        set_error(error, error_cap, "tensor_to_file cannot open the file");
+        return LINKER_TENSOR_INVALID_ARGUMENT;
+    }
+    unsigned char header[8];
+    memcpy(header, "MZT1", 4);
+    write_u32_le(header + 4, (uint32_t)tensor->rank);
+    unsigned char dim_bytes[LINKER_TENSOR_MAX_DIMS * 4] = {0};
+    for (size_t i = 0; i < tensor->rank; ++i)
+        write_u32_le(dim_bytes + i * 4, (uint32_t)tensor->shape[i]);
+    size_t written = fwrite(header, 1, sizeof(header), file);
+    written += fwrite(dim_bytes, 1, tensor->rank * 4, file);
+    int failed = written != sizeof(header) + tensor->rank * 4;
+    for (size_t i = 0; i < tensor->numel && !failed; ++i) {
+        unsigned char cell[4];
+        write_f32_le(cell, tensor->data[i]);
+        failed = fwrite(cell, 1, sizeof(cell), file) != sizeof(cell);
+    }
+    if (fclose(file) != 0)
+        failed = 1;
+    if (failed) {
+        set_error(error, error_cap, "tensor_to_file could not write the file");
+        return LINKER_TENSOR_INVALID_ARGUMENT;
+    }
     return LINKER_TENSOR_OK;
 }
