@@ -80,30 +80,50 @@ static int rehash_handles(size_t capacity) {
 static int registry_insert(linker_tensor *tensor, uint64_t *id_out) {
     int ok = 0;
     lock_handles();
-    if (!handle_capacity && !rehash_handles(64))
-        goto done;
-    if ((handle_count + 1) * 10 >= handle_capacity * 7) {
-        if (handle_capacity >= MAX_HANDLE_TABLE || !rehash_handles(handle_capacity * 2))
+    for (int attempt = 0; attempt < 2 && !ok; ++attempt) {
+        if (!handle_capacity && !rehash_handles(64))
             goto done;
+        if ((handle_count + 1) * 10 >= handle_capacity * 7) {
+            if (handle_capacity >= MAX_HANDLE_TABLE || !rehash_handles(handle_capacity * 2))
+                goto done;
+        }
+        /* Bounded probe: stop at an empty slot, remember the first tombstone,
+         * and never spin past the table size. Long-lived churn (train loops
+         * insert and free handles every step) fills every slot with live
+         * entries or tombstones, so an unbounded probe would spin forever. */
+        uint64_t id = next_handle++;
+        if (id == 0 || id > (uint64_t)LLONG_MAX)
+            goto done;
+        size_t slot = (size_t)(hash_handle(id) & (handle_capacity - 1));
+        size_t tombstone = SIZE_MAX;
+        size_t probes = 0;
+        int found_empty = 0;
+        while (probes < handle_capacity) {
+            if (handles[slot].state == 0) {
+                found_empty = 1;
+                break;
+            }
+            if (handles[slot].state == 2 && tombstone == SIZE_MAX)
+                tombstone = slot;
+            slot = (slot + 1) & (handle_capacity - 1);
+            ++probes;
+        }
+        if (!found_empty && tombstone == SIZE_MAX) {
+            /* Every slot holds a live tensor: grow and retry once. */
+            if (attempt == 0 && handle_capacity < MAX_HANDLE_TABLE &&
+                rehash_handles(handle_capacity * 2))
+                continue;
+            goto done;
+        }
+        if (tombstone != SIZE_MAX)
+            slot = tombstone;
+        handles[slot].id = id;
+        handles[slot].tensor = tensor; /* consumes caller's reference */
+        handles[slot].state = 1;
+        ++handle_count;
+        *id_out = id;
+        ok = 1;
     }
-    if (next_handle == 0 || next_handle > (uint64_t)LLONG_MAX)
-        goto done;
-    uint64_t id = next_handle++;
-    size_t slot = (size_t)(hash_handle(id) & (handle_capacity - 1));
-    size_t tombstone = SIZE_MAX;
-    while (handles[slot].state != 0) {
-        if (handles[slot].state == 2 && tombstone == SIZE_MAX)
-            tombstone = slot;
-        slot = (slot + 1) & (handle_capacity - 1);
-    }
-    if (tombstone != SIZE_MAX)
-        slot = tombstone;
-    handles[slot].id = id;
-    handles[slot].tensor = tensor; /* consumes caller's reference */
-    handles[slot].state = 1;
-    ++handle_count;
-    *id_out = id;
-    ok = 1;
 done:
     unlock_handles();
     return ok;
@@ -772,6 +792,144 @@ mz_value *linker_mzx_tensor_sgd_step(const mz_value *args, size_t argc) {
     char error[192] = {0};
     linker_tensor_status status = linker_tensor_sgd_step(parameter, learning_rate,
                                                          error, sizeof(error));
+    linker_tensor_release(parameter);
+    return status_result(status, error);
+}
+
+mz_value *linker_mzx_tensor_transpose(const mz_value *args, size_t argc) {
+    if (!args || argc != 1) return api_error("linker.tensor_transpose expects one rank-2 tensor");
+    linker_tensor *input = lookup_arg(args, 0, NULL, 0);
+    if (!input) return api_error("linker.tensor_transpose expects a live tensor");
+    char error[192] = {0};
+    linker_tensor *result = linker_tensor_transpose(input, error, sizeof(error));
+    linker_tensor_release(input);
+    if (!result) return api_error(error);
+    return return_tensor(result);
+}
+
+mz_value *linker_mzx_tensor_sum(const mz_value *args, size_t argc) {
+    if (!args || argc != 1) return api_error("linker.tensor_sum expects one tensor");
+    linker_tensor *input = lookup_arg(args, 0, NULL, 0);
+    if (!input) return api_error("linker.tensor_sum expects a live tensor");
+    char error[192] = {0};
+    linker_tensor *result = linker_tensor_sum(input, error, sizeof(error));
+    linker_tensor_release(input);
+    if (!result) return api_error(error);
+    return return_tensor(result);
+}
+
+mz_value *linker_mzx_tensor_one_hot(const mz_value *args, size_t argc) {
+    if (!args || argc != 2) return api_error("linker.tensor_one_hot expects ids and a class count");
+    linker_tensor *ids = lookup_arg(args, 0, NULL, 0);
+    const mz_value *classes_value = arg_at(args, 1);
+    if (!ids || !classes_value || classes_value->type != MZ_VALUE_INT ||
+        classes_value->as.i <= 0 || classes_value->as.i > (long long)LINKER_TENSOR_MAX_ELEMENTS) {
+        linker_tensor_release(ids);
+        return api_error("linker.tensor_one_hot expects a live id tensor and a positive class count");
+    }
+    char error[192] = {0};
+    linker_tensor *result = linker_tensor_one_hot(ids, (size_t)classes_value->as.i,
+                                                  error, sizeof(error));
+    linker_tensor_release(ids);
+    if (!result) return api_error(error);
+    return return_tensor(result);
+}
+
+mz_value *linker_mzx_tensor_argmax(const mz_value *args, size_t argc) {
+    if (!args || argc != 1) return api_error("linker.tensor_argmax expects one tensor");
+    linker_tensor *input = lookup_arg(args, 0, NULL, 0);
+    if (!input) return api_error("linker.tensor_argmax expects a live tensor");
+    char error[192] = {0};
+    linker_tensor *result = linker_tensor_argmax(input, error, sizeof(error));
+    linker_tensor_release(input);
+    if (!result) return api_error(error);
+    return return_tensor(result);
+}
+
+static const char *read_string_arg(const mz_value *args, size_t index) {
+    const mz_value *value = arg_at(args, index);
+    if (!value || value->type != MZ_VALUE_STRING || !value->as.s.ptr || value->as.s.len == 0)
+        return NULL;
+    return value->as.s.ptr;
+}
+
+mz_value *linker_mzx_tensor_from_file(const mz_value *args, size_t argc) {
+    if (!args || argc != 1) return api_error("linker.tensor_from_file expects one path string");
+    const char *path = read_string_arg(args, 0);
+    if (!path) return api_error("linker.tensor_from_file expects a non-empty path string");
+    char error[192] = {0};
+    linker_tensor *result = linker_tensor_from_file(path, error, sizeof(error));
+    if (!result) return api_error(error);
+    return return_tensor(result);
+}
+
+mz_value *linker_mzx_tensor_to_file(const mz_value *args, size_t argc) {
+    if (!args || argc != 2) return api_error("linker.tensor_to_file expects a tensor and a path string");
+    linker_tensor *tensor = lookup_arg(args, 0, NULL, 0);
+    const char *path = read_string_arg(args, 1);
+    if (!tensor || !path) {
+        linker_tensor_release(tensor);
+        return api_error("linker.tensor_to_file expects a live tensor and a non-empty path string");
+    }
+    char error[192] = {0};
+    linker_tensor_status status = linker_tensor_to_file(tensor, path, error, sizeof(error));
+    linker_tensor_release(tensor);
+    return status_result(status, error);
+}
+
+mz_value *linker_mzx_tensor_mark_parameter(const mz_value *args, size_t argc) {
+    if (!args || argc != 1) return api_error("linker.tensor_mark_parameter expects one tensor");
+    linker_tensor *tensor = lookup_arg(args, 0, NULL, 0);
+    if (!tensor) return api_error("linker.tensor_mark_parameter expects a live tensor");
+    char error[192] = {0};
+    linker_tensor_status status = linker_tensor_mark_parameter(tensor, error, sizeof(error));
+    linker_tensor_release(tensor);
+    return status_result(status, error);
+}
+
+mz_value *linker_mzx_tensor_clip_grad_norm(const mz_value *args, size_t argc) {
+    if (!args || argc != 2) return api_error("linker.tensor_clip_grad_norm expects a parameter and max_norm");
+    linker_tensor *parameter = lookup_arg(args, 0, NULL, 0);
+    float max_norm;
+    if (!parameter || !read_number(arg_at(args, 1), &max_norm)) {
+        linker_tensor_release(parameter);
+        return api_error("linker.tensor_clip_grad_norm expects a live parameter and a finite max_norm");
+    }
+    char error[192] = {0};
+    linker_tensor_status status = linker_tensor_clip_grad_norm(parameter, max_norm,
+                                                               error, sizeof(error));
+    linker_tensor_release(parameter);
+    return status_result(status, error);
+}
+
+mz_value *linker_mzx_tensor_adam_step(const mz_value *args, size_t argc) {
+    if (!args || argc != 2) return api_error("linker.optimizer_adam_step expects a parameter and learning rate");
+    linker_tensor *parameter = lookup_arg(args, 0, NULL, 0);
+    float learning_rate;
+    if (!parameter || !read_number(arg_at(args, 1), &learning_rate)) {
+        linker_tensor_release(parameter);
+        return api_error("linker.optimizer_adam_step expects a live parameter and a finite learning rate");
+    }
+    char error[192] = {0};
+    linker_tensor_status status = linker_tensor_adam_step(parameter, learning_rate,
+                                                          error, sizeof(error));
+    linker_tensor_release(parameter);
+    return status_result(status, error);
+}
+
+mz_value *linker_mzx_tensor_adamw_step(const mz_value *args, size_t argc) {
+    if (!args || argc != 3)
+        return api_error("linker.optimizer_adamw_step expects a parameter, learning rate, and weight decay");
+    linker_tensor *parameter = lookup_arg(args, 0, NULL, 0);
+    float learning_rate, weight_decay;
+    if (!parameter || !read_number(arg_at(args, 1), &learning_rate) ||
+        !read_number(arg_at(args, 2), &weight_decay)) {
+        linker_tensor_release(parameter);
+        return api_error("linker.optimizer_adamw_step expects a live parameter and finite numbers");
+    }
+    char error[192] = {0};
+    linker_tensor_status status = linker_tensor_adamw_step(parameter, learning_rate,
+                                                           weight_decay, error, sizeof(error));
     linker_tensor_release(parameter);
     return status_result(status, error);
 }

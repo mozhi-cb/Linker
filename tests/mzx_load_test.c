@@ -58,6 +58,12 @@ static mz_value *invoke2(const mz_module_desc *desc, const char *name,
     return invoke(desc, name, items, 2);
 }
 
+static mz_value *invoke3(const mz_module_desc *desc, const char *name,
+                         mz_value *a, mz_value *b, mz_value *c) {
+    mz_value *items[] = {a, b, c};
+    return invoke(desc, name, items, 3);
+}
+
 static const mz_value *map_value(const mz_value *map, const char *key) {
     if (!map || map->type != MZ_VALUE_MAP) return NULL;
     for (size_t i = 0; i < map->as.m.count; ++i)
@@ -140,7 +146,7 @@ int main(int argc, char **argv) {
     CHECK(strcmp(desc->name, "linker") == 0, "module identity is linker");
     CHECK(desc && strcmp(desc->version, "0.4.0") == 0, "module version is 0.4.0");
     CHECK(desc && desc->abi == MZX_ABI_VERSION, "module reports MZX ABI 1");
-    CHECK(desc && desc->export_count == 41, "module exports legacy and native tensor functions");
+    CHECK(desc && desc->export_count == 51, "module exports legacy and native tensor functions");
     const char *names[] = {"matmul", "relu", "squared_error", "version", "cpu_backend",
         "tensor_create", "tensor_parameter", "tensor_zeros", "tensor_data", "tensor_shape",
         "tensor_grad", "tensor_free", "tensor_free_all", "tensor_live_count", "tensor_add",
@@ -149,9 +155,13 @@ int main(int argc, char **argv) {
         "tensor_softmax", "tensor_log_softmax", "tensor_gelu", "tensor_silu", "tensor_exp",
         "tensor_log", "tensor_sqrt", "tensor_reciprocal", "tensor_layer_norm", "tensor_rms_norm",
         "tensor_mse", "tensor_cross_entropy", "tensor_linear", "tensor_backward",
-        "tensor_zero_grad", "optimizer_sgd_step"};
+        "tensor_zero_grad", "optimizer_sgd_step", "tensor_transpose", "tensor_sum",
+        "tensor_one_hot", "tensor_argmax", "tensor_from_file", "tensor_to_file",
+        "tensor_mark_parameter", "tensor_clip_grad_norm", "optimizer_adam_step",
+        "optimizer_adamw_step"};
     const int arities[] = {2, 1, 2, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 2, 2,
-        2, 2, 2, 2, 5, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 3, 2, 2, -1, 1, 1, 2};
+        2, 2, 2, 2, 5, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 4, 3, 2, 2, -1, 1, 1, 2,
+        1, 1, 2, 1, 1, 2, 1, 2, 2, 3};
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) {
         const mz_export *exported = find_export(desc, names[i]);
         CHECK(exported && exported->arity == arities[i] && exported->fn,
@@ -287,6 +297,206 @@ int main(int argc, char **argv) {
     if (right_tensor) {
         value = invoke1(desc, "tensor_free", right_tensor);
         module_free(value);
+    }
+
+    /* ---- Phase 1 extension exports ---- */
+    mz_value *p1_tensor = invoke2(desc, "tensor_create", matrix2x2(1, 2, 3, 4),
+                                  mz_value_bool_new(1));
+    CHECK(p1_tensor && p1_tensor->type == MZ_VALUE_MAP, "phase 1 base tensor handle");
+    mz_value *p1_transposed = p1_tensor ? invoke1(desc, "tensor_transpose", clone_handle(p1_tensor)) : NULL;
+    value = p1_transposed ? invoke1(desc, "tensor_data", clone_handle(p1_transposed)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_ARRAY && value->as.a.count == 2 &&
+          fabs(value->as.a.items[0]->as.a.items[1]->as.f - 3.0) < 1e-6,
+          "MZX transpose swaps the matrix");
+    module_free(value);
+    mz_value *p1_sum = p1_transposed ? invoke1(desc, "tensor_sum", clone_handle(p1_transposed)) : NULL;
+    value = p1_sum ? invoke1(desc, "tensor_data", clone_handle(p1_sum)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_FLOAT && fabs(value->as.f - 10.0) < 1e-6,
+          "MZX sum reduces to a scalar");
+    module_free(value);
+    if (p1_sum) {
+        value = invoke1(desc, "tensor_free", clone_handle(p1_sum));
+        module_free(value);
+        module_free(p1_sum);
+    }
+    if (p1_transposed) {
+        value = invoke1(desc, "tensor_free", clone_handle(p1_transposed));
+        module_free(value);
+        module_free(p1_transposed);
+    }
+
+    mz_value *p1_ids_data = mz_value_array_new(2);
+    if (p1_ids_data) {
+        mz_value_array_push(p1_ids_data, mz_value_float_new(0.0));
+        mz_value_array_push(p1_ids_data, mz_value_float_new(2.0));
+    }
+    mz_value *p1_ids = p1_ids_data ? invoke1(desc, "tensor_create", p1_ids_data) : NULL;
+    value = p1_ids ? invoke2(desc, "tensor_one_hot", clone_handle(p1_ids),
+                             mz_value_int_new(3)) : NULL;
+    mz_value *p1_one_hot = value && value->type == MZ_VALUE_MAP ? value : NULL;
+    CHECK(p1_one_hot && map_value(p1_one_hot, "shape") &&
+          map_value(p1_one_hot, "shape")->as.a.items[1]->as.i == 3,
+          "MZX one_hot appends the class dimension");
+    value = p1_one_hot ? invoke1(desc, "tensor_data", clone_handle(p1_one_hot)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_ARRAY &&
+          fabs(value->as.a.items[0]->as.a.items[0]->as.f - 1.0) < 1e-6 &&
+          fabs(value->as.a.items[1]->as.a.items[2]->as.f - 1.0) < 1e-6,
+          "MZX one_hot produces unit rows");
+    module_free(value);
+    if (p1_one_hot) {
+        value = invoke1(desc, "tensor_free", clone_handle(p1_one_hot));
+        module_free(value);
+        module_free(p1_one_hot);
+    }
+
+    value = p1_ids ? invoke1(desc, "tensor_argmax", clone_handle(p1_ids)) : NULL;
+    mz_value *p1_argmax = value && value->type == MZ_VALUE_MAP ? value : NULL;
+    value = p1_argmax ? invoke1(desc, "tensor_data", clone_handle(p1_argmax)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_ARRAY && value->as.a.count == 1 &&
+          fabs(value->as.a.items[0]->as.a.items[0]->as.f - 1.0) < 1e-6,
+          "MZX argmax returns [groups, 1] indices");
+    module_free(value);
+    if (p1_argmax) {
+        value = invoke1(desc, "tensor_free", clone_handle(p1_argmax));
+        module_free(value);
+        module_free(p1_argmax);
+    }
+
+    mz_value *p1_clip = invoke1(desc, "tensor_parameter", matrix2x2(0, 0, 0, 0));
+    mz_value *p1_scale = invoke2(desc, "tensor_create", matrix2x2(3, 4, 3, 4),
+                                 mz_value_bool_new(0));
+    mz_value *p1_mul = p1_clip && p1_scale ?
+        invoke2(desc, "tensor_mul", clone_handle(p1_clip), clone_handle(p1_scale)) : NULL;
+    mz_value *p1_loss = p1_mul ? invoke1(desc, "tensor_sum", clone_handle(p1_mul)) : NULL;
+    value = p1_loss ? invoke1(desc, "tensor_backward", clone_handle(p1_loss)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_BOOL && value->as.b, "phase 1 clip graph backpropagates");
+    module_free(value);
+    value = p1_clip ? invoke2(desc, "tensor_clip_grad_norm", clone_handle(p1_clip),
+                              mz_value_float_new(10.0)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_BOOL && value->as.b,
+          "clip_grad_norm runs with an unbinding max norm");
+    module_free(value);
+    value = p1_clip ? invoke2(desc, "tensor_clip_grad_norm", clone_handle(p1_clip),
+                              mz_value_float_new(2.5)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_BOOL && value->as.b,
+          "clip_grad_norm accepts a binding max norm");
+    module_free(value);
+    value = p1_clip ? invoke1(desc, "tensor_grad", clone_handle(p1_clip)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_ARRAY &&
+          fabs(value->as.a.items[0]->as.a.items[0]->as.f - 1.06066) < 1e-4 &&
+          fabs(value->as.a.items[0]->as.a.items[1]->as.f - 1.41421) < 1e-4,
+          "clip_grad_norm rescaled gradients to norm 2.5");
+    module_free(value);
+    if (p1_loss) {
+        value = invoke1(desc, "tensor_free", clone_handle(p1_loss));
+        module_free(value); module_free(p1_loss);
+    }
+    if (p1_mul) {
+        value = invoke1(desc, "tensor_free", clone_handle(p1_mul));
+        module_free(value); module_free(p1_mul);
+    }
+    if (p1_scale) {
+        value = invoke1(desc, "tensor_free", p1_scale);
+        module_free(value);
+    }
+    if (p1_clip) {
+        value = invoke1(desc, "tensor_free", p1_clip);
+        module_free(value);
+    }
+
+    mz_value *p1_adam = invoke1(desc, "tensor_parameter", matrix2x2(1, 1, 1, 1));
+    mz_value *p1_adam_scale = invoke2(desc, "tensor_create", matrix2x2(0.5, 0.5, 0.5, 0.5),
+                                      mz_value_bool_new(0));
+    mz_value *p1_adam_mul = p1_adam && p1_adam_scale ?
+        invoke2(desc, "tensor_mul", clone_handle(p1_adam), clone_handle(p1_adam_scale)) : NULL;
+    mz_value *p1_adam_loss = p1_adam_mul ? invoke1(desc, "tensor_sum", clone_handle(p1_adam_mul)) : NULL;
+    if (p1_adam_loss) {
+        value = invoke1(desc, "tensor_backward", clone_handle(p1_adam_loss));
+        module_free(value);
+    }
+    value = p1_adam ? invoke2(desc, "optimizer_adam_step", clone_handle(p1_adam),
+                              mz_value_float_new(0.1)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_BOOL && value->as.b, "optimizer_adam_step accepts a parameter");
+    module_free(value);
+    value = p1_adam ? invoke3(desc, "optimizer_adamw_step", clone_handle(p1_adam),
+                              mz_value_float_new(0.1), mz_value_float_new(0.01)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_BOOL && value->as.b,
+          "optimizer_adamw_step accepts weight decay");
+    module_free(value);
+    if (p1_adam_loss) {
+        value = invoke1(desc, "tensor_free", clone_handle(p1_adam_loss));
+        module_free(value); module_free(p1_adam_loss);
+    }
+    if (p1_adam_mul) {
+        value = invoke1(desc, "tensor_free", clone_handle(p1_adam_mul));
+        module_free(value); module_free(p1_adam_mul);
+    }
+    if (p1_adam_scale) {
+        value = invoke1(desc, "tensor_free", p1_adam_scale);
+        module_free(value);
+    }
+    if (p1_adam) {
+        value = invoke1(desc, "tensor_free", p1_adam);
+        module_free(value);
+    }
+
+    mz_value *p1_file_tensor = invoke2(desc, "tensor_create", matrix2x2(1.5, -2.25, 3.125, 4.0),
+                                       mz_value_bool_new(0));
+    value = p1_file_tensor ? invoke2(desc, "tensor_to_file", clone_handle(p1_file_tensor),
+                                     mz_value_string_new("/tmp/linker_mzx_test.mzt")) : NULL;
+    CHECK(value && value->type == MZ_VALUE_BOOL && value->as.b,
+          "tensor_to_file writes MZT/1 bytes");
+    module_free(value);
+    mz_value *p1_loaded = invoke1(desc, "tensor_from_file",
+                                  mz_value_string_new("/tmp/linker_mzx_test.mzt"));
+    CHECK(p1_loaded && p1_loaded->type == MZ_VALUE_MAP,
+          "tensor_from_file reloads the MZT/1 file");
+    value = p1_loaded ? invoke1(desc, "tensor_data", clone_handle(p1_loaded)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_ARRAY &&
+          fabs(value->as.a.items[0]->as.a.items[0]->as.f - 1.5) < 1e-6 &&
+          fabs(value->as.a.items[1]->as.a.items[1]->as.f - 4.0) < 1e-6,
+          "tensor_from_file round-trips values");
+    module_free(value);
+    value = p1_loaded ? invoke1(desc, "tensor_mark_parameter", clone_handle(p1_loaded)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_BOOL && value->as.b,
+          "tensor_mark_parameter promotes a loaded tensor");
+    module_free(value);
+    value = p1_loaded ? invoke2(desc, "optimizer_adam_step", clone_handle(p1_loaded),
+                                mz_value_float_new(0.1)) : NULL;
+    CHECK(value && value->type == MZ_VALUE_BOOL && value->as.b,
+          "mark_parameter makes a loaded tensor trainable for optimizers");
+    module_free(value);
+    value = invoke1(desc, "tensor_from_file", mz_value_string_new("/tmp/linker-mzx-missing.mzt"));
+    CHECK(value && value->type == MZ_VALUE_ERROR, "tensor_from_file reports missing files as errors");
+    module_free(value);
+    if (p1_loaded) {
+        value = invoke1(desc, "tensor_free", p1_loaded);
+        module_free(value);
+    }
+    if (p1_file_tensor) {
+        value = invoke1(desc, "tensor_free", clone_handle(p1_file_tensor));
+        module_free(value); module_free(p1_file_tensor);
+    }
+    if (p1_ids) {
+        value = invoke1(desc, "tensor_free", clone_handle(p1_ids));
+        module_free(value); module_free(p1_ids);
+    }
+    if (p1_tensor) {
+        value = invoke1(desc, "tensor_free", clone_handle(p1_tensor));
+        module_free(value); module_free(p1_tensor);
+    }
+
+    /* Regression: handle churn must not exhaust the probe table. Inserting
+     * and freeing hundreds of handles cycles every slot into live entries or
+     * tombstones; the registry must reuse tombstones instead of spinning. */
+    for (int cycle = 0; cycle < 400; ++cycle) {
+        mz_value *churn = invoke2(desc, "tensor_create", matrix2x2(1, 2, 3, 4),
+                                  mz_value_bool_new(0));
+        CHECK(churn && churn->type == MZ_VALUE_MAP, "registry churn allocates handles");
+        if (churn) {
+            value = invoke1(desc, "tensor_free", churn);
+            module_free(value);
+        }
     }
     value = invoke0(desc, "tensor_live_count");
     CHECK(value && value->type == MZ_VALUE_INT && value->as.i == 0,

@@ -102,6 +102,36 @@ class Tensor:
 
     __radd__ = __add__
 
+    def __mul__(self, other):
+        other = other if isinstance(other, Tensor) else Tensor(other)
+        if self.shape == other.shape:
+            values = [a * b for a, b in zip(self.data, other.data)]
+        elif other.shape == ():
+            values = [a * other.data[0] for a in self.data]
+        else:
+            raise ValueError(f"cannot multiply tensor shapes {self.shape} and {other.shape}")
+
+        def backward():
+            if self.requires_grad:
+                if other.shape == ():
+                    for i, grad in enumerate(out.grad):
+                        self.grad[i] += grad * other.data[0]
+                else:
+                    for i, grad in enumerate(out.grad):
+                        self.grad[i] += grad * other.data[i]
+            if other.requires_grad:
+                if other.shape == ():
+                    other.grad[0] += sum(grad * self.data[i]
+                                         for i, grad in enumerate(out.grad))
+                else:
+                    for i, grad in enumerate(out.grad):
+                        other.grad[i] += grad * self.data[i]
+
+        out = Tensor._result(values, self.shape, (self, other), backward)
+        return out
+
+    __rmul__ = __mul__
+
     def __matmul__(self, other):
         if not isinstance(other, Tensor):
             other = Tensor(other)
@@ -142,6 +172,75 @@ class Tensor:
 
         out = Tensor._result(values, self.shape, (self,), backward)
         return out
+
+    def transpose(self):
+        """Rank-2 transpose with its own transpose as the adjoint."""
+        if len(self.shape) != 2:
+            raise ValueError(f"transpose supports 2-D tensors, got shape {self.shape}")
+        rows, cols = self.shape
+        values = [self.data[c * cols + r] for r in range(cols) for c in range(rows)]
+
+        def backward():
+            if self.requires_grad:
+                for r in range(cols):
+                    for c in range(rows):
+                        self.grad[c * cols + r] += out.grad[r * rows + c]
+
+        out = Tensor._result(values, (cols, rows), (self,), backward)
+        return out
+
+    def sum(self):
+        """Reduce every element to a scalar tensor."""
+
+        def backward():
+            if self.requires_grad:
+                for i in range(len(self.grad)):
+                    self.grad[i] += out.grad[0]
+
+        out = Tensor._result([sum(self.data)], (), (self,), backward)
+        return out
+
+    def argmax(self):
+        """Index of the first maximum per row, returned as [groups, 1]
+        (leading axes fold into batch rows, matching the native engine)."""
+        if not self.shape:
+            raise ValueError("argmax requires a non-scalar tensor")
+        classes = self.shape[-1]
+        groups = len(self.data) // classes
+        picked = [0.0] * groups
+        for group in range(groups):
+            base = group * classes
+            best = 0
+            for col in range(1, classes):
+                if self.data[base + col] > self.data[base + best]:
+                    best = col
+            picked[group] = float(best)
+        return Tensor._result(picked, (groups, 1), ())
+
+    def one_hot(self, classes: int):
+        """Expand integer ids into unit rows along a new last axis (non-differentiable)."""
+        if classes < 1:
+            raise ValueError("one_hot requires a positive class count")
+        for value in self.data:
+            if value != float(int(value)) or value < 0 or value >= classes:
+                raise ValueError("one_hot ids must be integer-valued and within [0, classes)")
+        base_shape = self.shape
+        rows = len(self.data)
+        values = [0.0] * (rows * classes)
+        for i, value in enumerate(self.data):
+            values[i * classes + int(value)] = 1.0
+        return Tensor._result(values, base_shape + (classes,), ())
+
+    def clip_grad_norm(self, max_norm: float):
+        """In-place global-norm gradient clipping; returns the pre-clip norm."""
+        if max_norm < 0:
+            raise ValueError("max_norm must be nonnegative")
+        norm = (sum(g * g for g in self.grad)) ** 0.5
+        if norm > max_norm and norm > 0.0:
+            scale = max_norm / norm
+            for i in range(len(self.grad)):
+                self.grad[i] *= scale
+        return norm
 
     def backward(self):
         """Accumulate gradients from this tensor (implicit sum for non-scalars)."""

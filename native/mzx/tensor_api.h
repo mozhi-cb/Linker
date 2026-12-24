@@ -39,6 +39,16 @@ mz_value *linker_mzx_tensor_linear(const mz_value *args, size_t argc);
 mz_value *linker_mzx_tensor_backward(const mz_value *args, size_t argc);
 mz_value *linker_mzx_tensor_zero_grad(const mz_value *args, size_t argc);
 mz_value *linker_mzx_tensor_sgd_step(const mz_value *args, size_t argc);
+mz_value *linker_mzx_tensor_transpose(const mz_value *args, size_t argc);
+mz_value *linker_mzx_tensor_sum(const mz_value *args, size_t argc);
+mz_value *linker_mzx_tensor_one_hot(const mz_value *args, size_t argc);
+mz_value *linker_mzx_tensor_argmax(const mz_value *args, size_t argc);
+mz_value *linker_mzx_tensor_from_file(const mz_value *args, size_t argc);
+mz_value *linker_mzx_tensor_to_file(const mz_value *args, size_t argc);
+mz_value *linker_mzx_tensor_mark_parameter(const mz_value *args, size_t argc);
+mz_value *linker_mzx_tensor_clip_grad_norm(const mz_value *args, size_t argc);
+mz_value *linker_mzx_tensor_adam_step(const mz_value *args, size_t argc);
+mz_value *linker_mzx_tensor_adamw_step(const mz_value *args, size_t argc);
 void linker_mzx_tensor_registry_shutdown(void);
 
 #endif
