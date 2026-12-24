@@ -1,0 +1,157 @@
+import linker
+
+# Bilingual (Tamil + English) character-level MLP language model, trained
+# entirely in Mozhi on the native Linker MZX engine. There is no Python in
+# the training path: datasets, batches, one-hot encoding, the forward and
+# backward passes, SGD and checkpoint writing all happen here.
+#
+# Model: one-hot(context) -> linear -> tanh -> linear -> softmax
+#        cross-entropy against the next-codepoint one-hot target.
+# Data:  data/*.mzt files (MZT/1 float32 id streams prepared offline).
+
+# ---------------------------------------------------------------- config ---
+let vocab = 185
+let ctx = 16
+let hidden = 256
+let batch = 64
+let steps = 4000
+let eval_every = 500
+let val_windows = 256
+let span = batch * ctx
+
+echo("linker-ta-en-lm stage 2/3: lr 0.18, 4000 steps")
+echo("vocab=", vocab, "ctx=", ctx, "hidden=", hidden, "batch=", batch, "steps=", steps)
+
+# --------------------------------------------------------------- dataset ---
+let train_ids = linker.tensor_from_file("data/train_tokens.mzt")
+let val_ids = linker.tensor_from_file("data/val_tokens.mzt")
+let train_n = linker.tensor_shape(train_ids)[0]
+let max_offset = train_n - span - 1
+echo("train tokens:", train_n)
+
+# Fixed validation grid: [val_windows, ctx + 1]; inputs are columns 0..ctx,
+# targets are the last column of every row.
+let val_grid = linker.tensor_reshape(val_ids, [val_windows, ctx + 1])
+let val_x_ids = linker.tensor_slice(val_grid, 1, 0, ctx, 1)
+let val_y_ids = linker.tensor_slice(val_grid, 1, ctx, ctx + 1, 1)
+let val_x = linker.tensor_one_hot(val_x_ids, vocab)
+let val_y = linker.tensor_one_hot(val_y_ids, vocab)
+linker.tensor_free(val_x_ids)
+linker.tensor_free(val_y_ids)
+linker.tensor_free(val_grid)
+linker.tensor_free(val_ids)
+
+# ----------------------------------------------------------- parameters ---
+let w1 = linker.tensor_from_file("out/w1.mzt")
+let b1 = linker.tensor_from_file("out/b1.mzt")
+let w2 = linker.tensor_from_file("out/w2.mzt")
+let b2 = linker.tensor_from_file("out/b2.mzt")
+assert_eq(linker.tensor_mark_parameter(w1), true, "w1 becomes trainable")
+assert_eq(linker.tensor_mark_parameter(b1), true, "b1 becomes trainable")
+assert_eq(linker.tensor_mark_parameter(w2), true, "w2 becomes trainable")
+assert_eq(linker.tensor_mark_parameter(b2), true, "b2 becomes trainable")
+echo("w1 shape:", linker.tensor_shape(w1), " w2 shape:", linker.tensor_shape(w2))
+
+# -------------------------------------------------------------- training ---
+let rng_state = 987654321
+let ema = 0.0
+let final_val_ce = 0.0
+let final_val_acc = 0.0
+
+for step = 0; step < steps; step += 1 {
+    rng_state = (rng_state * 69069 + 1) % 2147483648
+    let offset = rng_state % max_offset
+
+    # Batch: span consecutive ids -> [batch, ctx] contexts,
+    # targets are the id right after each context (stride ctx).
+    let window = linker.tensor_slice(train_ids, 0, offset, offset + span, 1)
+    let xb = linker.tensor_reshape(window, [batch, ctx])
+    let x = linker.tensor_one_hot(xb, vocab)
+    let ty = linker.tensor_slice(train_ids, 0, offset + ctx, offset + ctx + span, ctx)
+    let y = linker.tensor_one_hot(ty, vocab)
+
+    let pre = linker.tensor_linear(x, w1, b1)
+    let act = linker.tensor_tanh(pre)
+    let logits = linker.tensor_linear(act, w2, b2)
+    let loss = linker.tensor_cross_entropy(logits, y)
+
+    linker.tensor_zero_grad(w1)
+    linker.tensor_zero_grad(b1)
+    linker.tensor_zero_grad(w2)
+    linker.tensor_zero_grad(b2)
+    linker.tensor_backward(loss)
+
+    let lr = 0.18
+
+    linker.optimizer_sgd_step(w1, lr)
+    linker.optimizer_sgd_step(b1, lr)
+    linker.optimizer_sgd_step(w2, lr)
+    linker.optimizer_sgd_step(b2, lr)
+
+    let loss_val = linker.tensor_data(loss)
+    if step == 0 {
+        ema = loss_val
+    } else {
+        ema = ema * 0.995 + loss_val * 0.005
+    }
+
+    linker.tensor_free(loss)
+    linker.tensor_free(logits)
+    linker.tensor_free(act)
+    linker.tensor_free(pre)
+    linker.tensor_free(y)
+    linker.tensor_free(ty)
+    linker.tensor_free(x)
+    linker.tensor_free(xb)
+    linker.tensor_free(window)
+
+    if step % 250 == 0 and step > 0 {
+        echo("step", step, "train_ce(ema)", ema)
+    }
+
+    if step % eval_every == 0 or step == steps - 1 {
+        let vpre = linker.tensor_linear(val_x, w1, b1)
+        let vact = linker.tensor_tanh(vpre)
+        let vlogits = linker.tensor_linear(vact, w2, b2)
+        let vloss_t = linker.tensor_cross_entropy(vlogits, val_y)
+        let vloss = linker.tensor_data(vloss_t)
+        final_val_ce = vloss
+        let preds = linker.tensor_argmax(vlogits)
+        let targs = linker.tensor_argmax(val_y)
+        let pred_ids = linker.tensor_data(preds)
+        let targ_ids = linker.tensor_data(targs)
+        let correct = 0
+        for i = 0; i < val_windows; i += 1 {
+            if pred_ids[i][0] == targ_ids[i][0] {
+                correct += 1
+            }
+        }
+        final_val_acc = correct * 1.0 / val_windows
+        echo("step", step, "train_ce(ema)", ema, "val_ce", vloss, "val_acc", final_val_acc)
+        linker.tensor_free(vloss_t)
+        linker.tensor_free(vlogits)
+        linker.tensor_free(vact)
+        linker.tensor_free(vpre)
+        linker.tensor_free(targs)
+        linker.tensor_free(preds)
+    }
+}
+
+echo("final val cross-entropy:", final_val_ce)
+echo("final val next-codepoint accuracy:", final_val_acc)
+
+# ------------------------------------------------------------- checkpoint ---
+assert_eq(linker.tensor_to_file(w1, "out/w1.mzt"), true, "w1 checkpoint written")
+assert_eq(linker.tensor_to_file(b1, "out/b1.mzt"), true, "b1 checkpoint written")
+assert_eq(linker.tensor_to_file(w2, "out/w2.mzt"), true, "w2 checkpoint written")
+assert_eq(linker.tensor_to_file(b2, "out/b2.mzt"), true, "b2 checkpoint written")
+echo("checkpoints written to out/")
+
+linker.tensor_free(train_ids)
+linker.tensor_free(val_x)
+linker.tensor_free(val_y)
+linker.tensor_free(w1)
+linker.tensor_free(b1)
+linker.tensor_free(w2)
+linker.tensor_free(b2)
+assert_eq(linker.tensor_live_count(), 0, "training releases every native tensor")

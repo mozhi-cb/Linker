@@ -64,12 +64,13 @@ linker.tensor_free_all()
 
 ### Training examples
 
-Two MZ training examples compose native input, hidden, and output layers with backpropagation and SGD.
+Three MZ training examples compose native input, hidden, and output layers with backpropagation and SGD.
 
 | Example              | Dataset                |
 |----------------------|------------------------|
 | `neural_math.mz`     | Synthetic data         |
 | `iris_classifier.mz` | Real labeled Iris dataset |
+| `bilingual-lm/`      | Tamil Wikipedia + Gutenberg classics (13M chars), 3-stage training |
 
 ```shell
 mz examples/neural_math.mz
@@ -81,6 +82,8 @@ mz examples/iris_classifier.mz
 - [Neural Math](docs/neural-math.md)
 - [Iris Classifier](docs/iris-classifier.md)
 - [Native Backend](docs/native-backend.md)
+- [Tiny LM](docs/tiny-lm.md)
+- [Bilingual LM (Tamil + English)](docs/bilingual-lm.md)
 
 Image and icon recognition remain future work; no image pipeline is currently implemented.
 
@@ -88,7 +91,7 @@ Image and icon recognition remain future work; no image pipeline is currently im
 
 The proposed [LINKM native model package specification](docs/linkm-format.md) describes a data-only model package and MZX API design.
 
-**Status:** Draft only. Model serialization and loading are not implemented yet.
+**Status:** The LINKM v1 writer/reader (`python/linker/linkm.py`) and the native `.lmt` tensor codec are implemented; the MZX-level model load/predict API is still future work (see [llm-roadmap.md](docs/llm-roadmap.md)).
 
 The existing `MZXL/1` format remains the binary-only native-library container.
 
